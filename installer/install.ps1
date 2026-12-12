@@ -3,8 +3,11 @@
 #   irm https://github.com/rivalth/premiere-claude-panel/releases/latest/download/install.ps1 | iex
 #
 # 1. Installs the Premiere panel (.ccx) with Adobe's plugin installer.
-# 2. Optionally installs the subscription-mode helper (personal use only):
-#    Node.js check, helper files, npm install, start at login, pairing token.
+# 2. Optionally installs the helper program: Node.js check, helper files,
+#    npm install, start at login, pairing token. The helper is needed for
+#    subscription mode (personal use only) and adds media tools in both modes.
+# 3. Optionally installs ffmpeg (silence/shot detection, contact sheets) and
+#    Whisper (local transcription) for the helper.
 #
 # Options when saved and run as a file:
 #   .\install.ps1 -Helper        install the helper without asking
@@ -30,11 +33,86 @@ $HelperDir = Join-Path $InstallDir "premiere-claude-panel\helper"
 $LogFile = Join-Path $InstallDir "helper.log"
 $StartupDir = [Environment]::GetFolderPath("Startup")
 $LauncherPath = Join-Path $StartupDir "PremiereClaudeHelper.vbs"
-$ConfigFile = Join-Path $env:USERPROFILE ".premiere-claude-panel\helper.json"
+$ConfigDir = Join-Path $env:USERPROFILE ".premiere-claude-panel"
+$ConfigFile = Join-Path $ConfigDir "helper.json"
+$WhisperDir = Join-Path $InstallDir "whisper"
+$WhisperModel = Join-Path $ConfigDir "models\ggml-large-v3-turbo-q5_0.bin"
+$WhisperModelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
 
 function Say($text) { Write-Host "  $text" }
 function Step($text) { Write-Host ""; Write-Host "> $text" -ForegroundColor Cyan }
 function Warn($text) { Write-Host "  ! $text" -ForegroundColor Yellow }
+function Yes($question, $default) {
+  $suffix = if ($default) { "[Y/n]" } else { "[y/N]" }
+  $answer = Read-Host "  $question $suffix"
+  if ([string]::IsNullOrWhiteSpace($answer)) { return $default }
+  return $answer -match '^(y|yes|e|evet)$'
+}
+function Refresh-Path {
+  $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+}
+
+# Adds or replaces keys in helper.json; the helper adds its token on first start.
+function Set-HelperConfig($values) {
+  New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
+  $config = @{}
+  if (Test-Path $ConfigFile) {
+    $json = Get-Content $ConfigFile -Raw | ConvertFrom-Json
+    $json.PSObject.Properties | ForEach-Object { $config[$_.Name] = $_.Value }
+  }
+  foreach ($key in $values.Keys) { $config[$key] = $values[$key] }
+  $config | ConvertTo-Json | Set-Content -Path $ConfigFile -Encoding UTF8
+}
+
+function Install-Ffmpeg {
+  Step "ffmpeg (silence and shot detection, contact sheets)"
+  $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
+  if (-not $ff) {
+    if (-not (Yes "ffmpeg is not installed. Install it now with winget?" $true)) { Say "Skipped. The panel works without it."; return }
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Warn "winget is not available. Install ffmpeg from https://www.gyan.dev/ffmpeg/builds/ and run this installer again."; return }
+    winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements | Out-Host
+    Refresh-Path
+    $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
+    if (-not $ff) {
+      $ff = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet") -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+  }
+  if (-not $ff) { Warn "ffmpeg was not found after installing. Open a new terminal and run the installer again."; return }
+  $path = if ($ff.Source) { $ff.Source } else { $ff.FullName }
+  Set-HelperConfig @{ ffmpegPath = $path }
+  Say "ffmpeg: $path"
+}
+
+function Install-Whisper {
+  Step "Whisper (local speech to text, optional)"
+  Say "Premiere's own transcript is used by default. Whisper runs on this computer"
+  Say "instead and needs a one-time download of about 600 MB."
+  if (-not (Yes "Install Whisper?" $false)) { Say "Skipped."; return }
+  $cli = Get-ChildItem $WhisperDir -Recurse -Filter whisper-cli.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $cli) {
+    $release = Invoke-RestMethod "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest" -Headers @{ "User-Agent" = "premiere-panel-installer" }
+    $asset = $release.assets | Where-Object { $_.name -eq "whisper-bin-x64.zip" } | Select-Object -First 1
+    if (-not $asset) {
+      $asset = $release.assets | Where-Object { $_.name -match 'bin-x64.*\.zip$' -and $_.name -notmatch 'cuda|cublas|blas|vulkan' } | Select-Object -First 1
+    }
+    if (-not $asset) { Warn "Could not find a Windows build of whisper.cpp in the latest release."; return }
+    $zip = Join-Path $Temp $asset.name
+    Say "Downloading $($asset.name)..."
+    Invoke-WebRequest $asset.browser_download_url -OutFile $zip
+    if (Test-Path $WhisperDir) { Remove-Item $WhisperDir -Recurse -Force }
+    Expand-Archive $zip -DestinationPath $WhisperDir -Force
+    $cli = Get-ChildItem $WhisperDir -Recurse -Filter whisper-cli.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+  }
+  if (-not $cli) { Warn "whisper-cli.exe was not found in the download."; return }
+  if (-not (Test-Path $WhisperModel)) {
+    New-Item -ItemType Directory -Path (Split-Path $WhisperModel) -Force | Out-Null
+    Say "Downloading the speech model (about 550 MB)..."
+    Invoke-WebRequest $WhisperModelUrl -OutFile "$WhisperModel.part"
+    Move-Item "$WhisperModel.part" $WhisperModel -Force
+  }
+  Set-HelperConfig @{ whisperPath = $cli.FullName; whisperModel = $WhisperModel }
+  Say "Whisper: $($cli.FullName)"
+}
 
 function Stop-Helper {
   Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
@@ -82,11 +160,10 @@ if (Test-Path $Upia) {
 $wantHelper = $Helper
 if (-not $Helper -and -not $NoHelper) {
   Write-Host ""
-  Say "Subscription mode lets the panel use your own Claude subscription through a small"
-  Say "helper program on this computer. It is for PERSONAL USE ONLY. If you use an API key,"
-  Say "you do not need it."
-  $answer = Read-Host "  Install the subscription helper? [y/N]"
-  $wantHelper = $answer -match '^(y|yes|e|evet)$'
+  Say "The helper is a small program that runs on this computer. It is needed to use your"
+  Say "own Claude subscription (PERSONAL USE ONLY), and in both modes it adds silence and"
+  Say "shot detection, contact sheets, titles and Whisper transcription."
+  $wantHelper = Yes "Install the helper?" $true
 }
 
 if ($wantHelper) {
@@ -129,15 +206,20 @@ if ($wantHelper) {
     Pop-Location
   }
 
-  Step "Checking the Claude login"
-  if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
-    $answer = Read-Host "  The 'claude' command is not installed. Install it now? [Y/n]"
-    if ($answer -notmatch '^(n|no|h|hayir)$') {
-      Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
+  Install-Ffmpeg
+  Install-Whisper
+
+  Write-Host ""
+  if (Yes "Will you use subscription mode (your own Claude plan, personal use only)?" $false) {
+    Step "Checking the Claude login"
+    if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
+      if (Yes "The 'claude' command is not installed. Install it now?" $true) {
+        Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
+      }
     }
+    Say "If you have not signed in yet, open a new terminal, run 'claude' once and sign in"
+    Say "with your Claude account."
   }
-  Say "If you have not signed in yet, open a new terminal, run 'claude' once and sign in"
-  Say "with your Claude account."
 
   Step "Starting the helper at login"
   $IndexJs = Join-Path $HelperDir "src\index.js"
@@ -155,7 +237,7 @@ shell.Run """$NodeExe"" ""$IndexJs"" --log-file ""$LogFile""", 0, False
     Set-Clipboard -Value $token -ErrorAction SilentlyContinue
     Say "Helper is running and will start again when you log in."
     Say "Pairing token (copied to the clipboard): $token"
-    Say "The panel normally finds it by itself: Settings > Subscription > Find automatically > Save."
+    Say "The panel normally finds it by itself: Settings > Find automatically > Save."
   } else {
     Warn "The helper did not start. See $LogFile"
   }

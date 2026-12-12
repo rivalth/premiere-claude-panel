@@ -238,9 +238,23 @@
     }
   }
 
+  /** Premiere's own features plus what the connected helper offers. */
+  function helperMedia() {
+    return state.bridge && state.bridge.ready && state.bridge.media ? state.bridge.media : {};
+  }
+
   async function refreshCapabilities() {
-    state.capabilities = await PREMIERE.getCapabilities();
-    $("capNote").textContent = state.capabilities.razor ? t("cap.razor.on") : t("cap.razor.off");
+    const caps = await PREMIERE.getCapabilities();
+    const m = helperMedia();
+    caps.media = !!m.ffmpeg;
+    caps.whisper = !!m.whisper;
+    caps.titles = !!m.titles;
+    caps.sheet = !!(caps.frames && m.ffmpeg);
+    state.capabilities = caps;
+    const notes = [caps.razor ? t("cap.razor.on") : t("cap.razor.off")];
+    notes.push(caps.media ? t("cap.media.on") : t("cap.media.off"));
+    notes.push(caps.whisper ? t("cap.whisper.on") : t("cap.whisper.off"));
+    $("capNote").textContent = notes.join(" ");
   }
 
   // ---------- connection modes ----------
@@ -259,25 +273,41 @@
     return state.apiSession;
   }
 
+  /**
+   * The helper is used in both modes: for chat in subscription mode, and for
+   * ffmpeg / Whisper / titles in API key mode when it is running.
+   */
   function connectBridge() {
     if (state.bridge) state.bridge.close();
     state.bridge = null;
-    if (state.settings.mode !== "subscription" || !state.token) {
+    globalThis.PCP_MEDIA = null;
+    if (!state.token) {
       refreshStatus();
       return;
     }
-    state.bridge = new globalThis.PCP_BRIDGE.HelperBridge({
+    const subscription = state.settings.mode === "subscription";
+    const bridge = new globalThis.PCP_BRIDGE.HelperBridge({
       port: Number(state.settings.port) || DEFAULTS.port,
       token: state.token,
       onStatus: function (status, detail) {
-        if (state.busy) return;
+        if (status === "connected") {
+          globalThis.PCP_MEDIA = function (op, args) {
+            return bridge.mediaRequest(op, args);
+          };
+        } else if (status !== "connecting") {
+          globalThis.PCP_MEDIA = null;
+        }
+        refreshCapabilities().catch(function () {});
+        // In API key mode the helper is optional; its state shows in Settings only.
+        if (state.busy || !subscription) return;
         if (status === "connected") setStatus("ok", t("status.connected"));
         else if (status === "connecting") setStatus("idle", t("status.connecting"));
         else if (status === "error") setStatus("error", detail || t("status.error"));
         else setStatus("idle", t("status.disconnected"));
       },
     });
-    state.bridge.connect(state.capabilities);
+    state.bridge = bridge;
+    bridge.connect(state.capabilities);
   }
 
   async function send() {
@@ -302,9 +332,7 @@
 
     const env = {
       system: TOOLS.buildSystemPrompt(state.capabilities),
-      tools: TOOLS.getTools(state.capabilities).map(function (tool) {
-        return Object.assign({}, tool, { strict: true });
-      }),
+      tools: TOOLS.getApiTools(state.capabilities),
       capabilities: state.capabilities,
       model: state.settings.model,
       effort: state.settings.effort,
@@ -382,9 +410,7 @@
       await refreshCapabilities();
       const env = {
         system: TOOLS.buildSystemPrompt(state.capabilities),
-        tools: TOOLS.getTools(state.capabilities, { readOnly: true }).map(function (tool) {
-          return Object.assign({}, tool, { strict: true });
-        }),
+        tools: TOOLS.getApiTools(state.capabilities, { readOnly: true }),
         capabilities: state.capabilities,
         model: state.settings.model,
         effort: "low",
@@ -467,7 +493,8 @@
   function showModeFields() {
     const sub = $("mode").value === "subscription";
     $("apiFields").classList.toggle("hidden", sub);
-    $("subFields").classList.toggle("hidden", !sub);
+    $("subHint").classList.toggle("hidden", !sub);
+    $("apiHelperHint").classList.toggle("hidden", sub);
   }
 
   function fillSettingsForm() {

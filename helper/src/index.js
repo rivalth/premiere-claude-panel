@@ -16,13 +16,15 @@ import { WebSocketServer } from "ws";
 import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { loadConfig, CONFIG_FILE, WORK_DIR } from "./config.js";
 import { toZodShape } from "./schema.js";
+import { Media } from "./media.js";
 
 const require = createRequire(import.meta.url);
 const TOOLS = require("../../plugin/src/tools.js");
 const pkg = require("../package.json");
 
 const PROTOCOL_VERSION = 1;
-const TOOL_TIMEOUT_MS = 120_000;
+// Transcription and ffmpeg jobs on long clips can take minutes.
+const TOOL_TIMEOUT_MS = 15 * 60 * 1000;
 const HELLO_TIMEOUT_MS = 5_000;
 const SERVER_NAME = "premiere";
 
@@ -43,6 +45,12 @@ const config = loadConfig({ rotateToken: args.has("--rotate-token") });
 
 if (args.has("--print-token")) {
   console.log(config.token);
+  process.exit(0);
+}
+
+const media = new Media({ ...config, titlesDir: WORK_DIR });
+if (args.has("--check")) {
+  console.log(JSON.stringify({ ffmpeg: media.ffmpeg, whisper: media.whisper, whisperModel: media.whisperModel }, null, 2));
   process.exit(0);
 }
 
@@ -111,7 +119,7 @@ class PanelConnection {
       })
     );
     return {
-      server: createSdkMcpServer({ name: SERVER_NAME, version: pkg.version, tools, alwaysLoad: true }),
+      server: createSdkMcpServer({ name: SERVER_NAME, version: pkg.version, tools, alwaysLoad: true, timeout: TOOL_TIMEOUT_MS }),
       allowed: defs.map((d) => `mcp__${SERVER_NAME}__${d.name}`),
     };
   }
@@ -178,6 +186,21 @@ class PanelConnection {
     }
   }
 
+  /** ffmpeg / whisper jobs requested by the panel, in both connection modes. */
+  async runMedia(msg) {
+    const abort = new AbortController();
+    this.mediaAbort = abort;
+    log(`media: ${msg.op}`);
+    try {
+      const result = await media.run(msg.op, msg.args || {}, abort.signal);
+      this.send({ type: "media_result", callId: msg.callId, ok: true, result });
+    } catch (err) {
+      this.send({ type: "media_result", callId: msg.callId, ok: false, error: String(err?.message || err) });
+    } finally {
+      if (this.mediaAbort === abort) this.mediaAbort = null;
+    }
+  }
+
   handle(raw) {
     let msg;
     try {
@@ -190,7 +213,7 @@ class PanelConnection {
         this.authed = true;
         clearTimeout(this.helloTimer);
         if (msg.version !== PROTOCOL_VERSION) log(`warning: panel protocol ${msg.version}, helper ${PROTOCOL_VERSION}`);
-        this.send({ type: "ready", info: `helper ${pkg.version}` });
+        this.send({ type: "ready", info: `helper ${pkg.version}`, media: media.info() });
         log("panel connected");
       } else {
         log("rejected a connection with a wrong token");
@@ -211,8 +234,12 @@ class PanelConnection {
         }
         break;
       }
+      case "media":
+        this.runMedia(msg);
+        break;
       case "cancel":
         this.running?.abort.abort();
+        this.mediaAbort?.abort();
         break;
       case "reset":
         this.sessionId = null;
@@ -222,6 +249,7 @@ class PanelConnection {
 
   close() {
     this.running?.abort.abort();
+    this.mediaAbort?.abort();
     for (const { resolve, timer } of this.pending.values()) {
       clearTimeout(timer);
       resolve({ content: "The panel disconnected.", isError: true });
@@ -269,6 +297,8 @@ wss.on("listening", () => {
   console.log("  Pairing token: " + config.token);
   console.log("  (Paste the token into the panel: Settings > Subscription > Pairing token)");
   console.log("  Settings file: " + CONFIG_FILE);
+  const m = media.info();
+  console.log("  Media tools: ffmpeg " + (m.ffmpeg ? "found" : "not found") + ", Whisper " + (m.whisper ? "ready" : "not set up"));
   console.log("");
   console.log("  Personal use only: this mode uses your own Claude subscription.");
   console.log("  Leave this window open while you use the panel. Ctrl+C to stop.");

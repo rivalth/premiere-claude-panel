@@ -23,6 +23,16 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: helper/package-lock.json
+      # ffmpeg is optional for users; the media tests skip themselves without it.
+      - name: Install ffmpeg
+        continue-on-error: true
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q ffmpeg ;;
+            macOS) brew install ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress ;;
+          esac
       - run: npm ci
         working-directory: helper
       - run: npm test
@@ -40,6 +50,8 @@ jobs:
           cache-dependency-path: helper/package-lock.json
       - run: npm ci
         working-directory: helper
+      - name: Install ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
       - name: Install Playwright
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright

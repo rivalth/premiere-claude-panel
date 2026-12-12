@@ -18,18 +18,43 @@ function fakeModules() {
   const requests = [];
   const markerList = [];
   const tick = (s) => ({ seconds: s, ticks: String(s * 254016000000) });
+  const chainFor = () => {
+    let timeVarying = false;
+    const param = {
+      displayName: "Opacity",
+      isTimeVarying: () => timeVarying,
+      areKeyframesSupported: async () => true,
+      createSetTimeVaryingAction: (v) => ((timeVarying = v), { kind: "timeVarying", v }),
+      createKeyframe: (value) => ({ value }),
+      createAddKeyframeAction: (kf) => ({ kind: "addKeyframe", at: kf.position.seconds, value: kf.value }),
+      createSetValueAction: (kf) => ({ kind: "setValue", value: kf.value }),
+      createSetInterpolationAtKeyframeAction: (t, mode) => ({ kind: "interp", mode }),
+      getStartValue: async () => ({ value: { value: 100 } }),
+      getKeyframeListAsTickTimes: () => [],
+    };
+    const comp = { getDisplayName: async () => "Opacity", getMatchName: async () => "AE.ADBE Opacity", getParamCount: () => 1, getParam: () => param };
+    return { getComponentCount: () => 1, getComponentAtIndex: () => comp };
+  };
+  // Talk uses source 10-25 s of its media, placed at 5-20 s on the timeline.
   const clips = [
-    { name: "Intro", start: 0, end: 5 },
-    { name: "Talk", start: 5, end: 20 },
-  ].map((c) => ({
-    getName: async () => c.name,
-    getStartTime: async () => tick(c.start),
-    getEndTime: async () => tick(c.end),
-    getInPoint: async () => tick(0),
-    getOutPoint: async () => tick(c.end - c.start),
-    isDisabled: async () => false,
-    getProjectItem: async () => ({ getId: () => "item-" + c.name }),
-  }));
+    { name: "Intro", start: 0, end: 5, in: 0 },
+    { name: "Talk", start: 5, end: 20, in: 10 },
+  ].map((c) => {
+    const chain = chainFor();
+    const item = { isClip: true, name: c.name, getId: () => "item-" + c.name, getMediaFilePath: async () => (c.name === "Intro" ? window.__mediaPath || "" : "") };
+    return {
+      getName: async () => c.name,
+      getStartTime: async () => tick(c.start),
+      getEndTime: async () => tick(c.end),
+      getInPoint: async () => tick(c.in),
+      getOutPoint: async () => tick(c.in + c.end - c.start),
+      getSpeed: async () => 1,
+      isSpeedReversed: async () => 0,
+      isDisabled: async () => false,
+      getProjectItem: async () => item,
+      getComponentChain: async () => chain,
+    };
+  });
   const track = (name) => ({ name, isMuted: async () => false, getTrackItems: () => clips });
   const sequence = {
     name: "Seq 1",
@@ -42,12 +67,28 @@ function fakeModules() {
     getInPoint: async () => tick(0),
     getOutPoint: async () => tick(20),
     getSettings: async () => ({ getVideoFrameRate: () => ({ value: 25 }) }),
+    getFrameSize: async () => ({ width: 1280, height: 720 }),
+  };
+  const binItems = [];
+  const rootItem = {
+    getItems: async () => binItems,
+    createBinAction: (name) => (binItems.push({ isFolder: true, name, children: [], getItems: async function () { return this.children; } }), { kind: "bin" }),
   };
   const project = {
     name: "Demo",
-    path: "C:/demo.prproj",
+    get path() {
+      return window.__projectPath || "C:/demo.prproj";
+    },
     getActiveSequence: async () => sequence,
     getSequences: async () => [sequence],
+    getRootItem: async () => rootItem,
+    importFiles: async (paths, quiet, bin) => {
+      for (const p of paths) {
+        const item = { isClip: true, name: p.split(/[\\/]/).pop(), getId: () => "imp-" + p, getMediaFilePath: async () => p, getContentType: async () => 2 };
+        (bin ? bin.children : binItems).push(item);
+      }
+      return true;
+    },
     lockedAccess(cb) {
       cb();
     },
@@ -76,7 +117,27 @@ function fakeModules() {
           })),
       }),
     },
-    SequenceEditor: { getEditor: () => ({}) },
+    SequenceEditor: { getEditor: () => ({ createOverwriteItemAction: (item, t, v, a) => ({ kind: "overwrite", name: item.name, at: t.seconds, v }) }) },
+    ClipProjectItem: { cast: (x) => (x && x.isClip ? x : null) },
+    FolderItem: { cast: (x) => (x && x.isFolder ? x : null) },
+    Keyframe: { INTERPOLATION_MODE_LINEAR: 0, INTERPOLATION_MODE_BEZIER: 1, INTERPOLATION_MODE_HOLD: 2 },
+    VideoFilterFactory: {},
+    ComponentParam: {},
+    Transcript: {
+      // Words in source seconds; "merhaba" at 12 s of Talk's media = 7 s on the timeline.
+      exportToJSON: async (item) =>
+        item.name === "Talk"
+          ? JSON.stringify({
+              language: "tr-tr",
+              segments: [{ start: 12, duration: 1.2, speaker: "s1", words: [
+                { start: 12, duration: 0.5, text: "merhaba", type: "word", tags: [] },
+                { start: 12.6, duration: 0.4, text: "ee", type: "word", tags: ["filler"] },
+                { start: 13, duration: 0, text: ".", type: "punctuation", tags: [] },
+              ] }],
+              speakers: [{ id: "s1", name: "Mahir" }],
+            })
+          : "",
+    },
     Constants: {
       TrackItemType: { CLIP: 1 },
       MediaType: { VIDEO: 2, AUDIO: 3 },
@@ -138,7 +199,8 @@ assert.equal(first.url, "https://api.anthropic.com/v1/messages");
 assert.equal(first.headers["x-api-key"], "sk-test");
 assert.equal(first.body.model, "claude-opus-5-5");
 assert.equal(first.body.tool_choice.type, "auto");
-assert.ok(first.body.tools.every((t) => t.strict === true));
+for (const t of first.body.tools) assert.equal(!!t.strict, ["add_markers", "delete_markers", "import_media", "insert_clip", "overwrite_clip", "remove_clips", "set_effect_params", "add_effect", "remove_effect", "set_clip_volume", "transcribe_clips", "add_transition", "nest_clips"].includes(t.name), t.name);
+assert.ok(first.body.tools.filter((t) => t.strict).length <= 20);
 assert.ok(!first.body.tools.some((t) => t.name === "razor_at"), "razor hidden without the API");
 const second = result.requests[1].body.messages;
 assert.equal(second.length, 3);
@@ -150,6 +212,33 @@ assert.equal(result.applied[1].actions[0].kind, "color");
 assert.equal(result.applied[1].actions[0].i, 1);
 assert.match(await page.textContent(".msg-tool"), /add_markers/);
 assert.deepEqual(errors, []);
+
+// Transcript and keyframe times are mapped from source time to sequence time.
+const transcript = await page.evaluate(() =>
+  window.PCP_PREMIERE.executeTool("get_transcript", { startSeconds: 0, endSeconds: 20, audioTrackIndex: -1, detail: "words", source: "premiere" })
+);
+assert.deepEqual(transcript.words, [{ s: 7, e: 7.5, w: "merhaba" }, { s: 7.6, e: 8, w: "ee", filler: true }]);
+assert.match(transcript.notes.join(" "), /Intro.*no Premiere transcript/);
+const segments = await page.evaluate(() =>
+  window.PCP_PREMIERE.executeTool("get_transcript", { startSeconds: 0, endSeconds: 20, audioTrackIndex: 0, detail: "segments", source: "premiere" })
+);
+assert.deepEqual(segments.segments, [{ start: 7, end: 8, text: "merhaba ee.", speaker: "Mahir", fillerWords: 1 }]);
+const before = (await page.evaluate(() => window.__test.applied.length));
+await page.evaluate(() =>
+  window.PCP_PREMIERE.executeTool("set_effect_params", {
+    clips: [{ trackType: "video", trackIndex: 0, clipIndex: 1 }],
+    component: "opacity",
+    changes: [{ param: "Opacity", value: "50", atSeconds: 7 }],
+    interpolation: "linear",
+  })
+);
+const fx = (await page.evaluate(() => window.__test.applied)).slice(before);
+assert.equal(fx[0].actions[0].kind, "timeVarying");
+assert.deepEqual(fx[1].actions[0], { kind: "addKeyframe", at: 12, value: 50 });
+const effects = await page.evaluate(() => window.PCP_PREMIERE.executeTool("get_clip_effects", { trackType: "video", trackIndex: 0, clipIndex: 1 }));
+assert.equal(effects.components[0].params[0].value, 100);
+const shots = await page.evaluate(() => window.PCP_PREMIERE.executeTool("detect_shots", { startSeconds: 0, endSeconds: 20, videoTrackIndex: 0, sensitivity: "medium" }));
+assert.deepEqual(shots.boundaries, [{ t: 5, kind: "edit" }]);
 
 // Subscription mode: the panel pairs with a real helper process.
 const { spawn } = await import("node:child_process");
@@ -177,6 +266,47 @@ try {
   await page2.goto(pathToFileURL(join(root, "plugin/index.html")).href);
   await page2.waitForFunction(() => document.getElementById("status").classList.contains("status-ok"), null, { timeout: 5000 });
   assert.equal(await page2.textContent("#status"), "Yardımcı program bağlı");
+
+  // API key mode still uses the helper for ffmpeg jobs and titles.
+  const { spawnSync } = await import("node:child_process");
+  const mediaPath = join(home, "clip.mp4");
+  const made = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=2", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=2",
+    "-f", "lavfi", "-i", "sine=f=440:d=2", "-filter_complex", "[0:a][1:a][2:a]concat=n=3:v=0:a=1[a]", "-map", "[a]", "-y", mediaPath]);
+  const page3 = await browser.newPage();
+  await page3.addInitScript(fakeModules);
+  await page3.addInitScript(
+    ([token, port, mediaPath]) => {
+      window.__mediaPath = mediaPath;
+      window.__projectPath = mediaPath.replace(/clip\.mp4$/, "demo.prproj");
+      localStorage.setItem("pcp.settings", JSON.stringify({ mode: "api", port }));
+      window.require("uxp").storage.secureStorage.setItem("pcp.helperToken", token);
+    },
+    [token, port, mediaPath]
+  );
+  await page3.goto(pathToFileURL(join(root, "plugin/index.html")).href);
+  await page3.waitForFunction(() => typeof window.PCP_MEDIA === "function", null, { timeout: 5000 });
+  assert.equal(await page3.textContent("#status"), "Hazır", "API mode status is not taken over by the helper");
+  assert.match(await page3.textContent("#capNote"), /Yardımcı program bağlı/);
+  if (made.status === 0) {
+    const silences = await page3.evaluate(() =>
+      window.PCP_PREMIERE.executeTool("find_silences", { startSeconds: 0, endSeconds: 5, audioTrackIndex: 0, minDurationSeconds: 0.5, thresholdDb: -35 })
+    );
+    const s = silences.silences.find((x) => x.kind === "silence");
+    assert.ok(s && Math.abs(s.start - 2) < 0.15 && Math.abs(s.end - 4) < 0.15, JSON.stringify(silences));
+  } else {
+    console.log("ffmpeg not found: silence check skipped");
+  }
+  const title = await page3.evaluate(() =>
+    window.PCP_PREMIERE.executeTool("add_title", {
+      text: "Merhaba", subtitle: "", style: "lower_third", position: "lower_left", startSeconds: 2, durationSeconds: 3,
+      videoTrackIndex: -1, fontSize: 0, color: "", background: "", fadeSeconds: 0,
+    })
+  );
+  assert.match(title.file.replace(/\\/g, "/"), /\/Titles\/title-merhaba-[0-9a-f]+\.png$/);
+  assert.ok(readFileSync(title.file).toString("ascii", 1, 4) === "PNG");
+  const placed = (await page3.evaluate(() => window.__test.applied)).find((a) => a.label === "Add title");
+  assert.equal(placed.actions[0].at, 2);
+  assert.equal(placed.actions[0].v, 1, "new track above V1");
 } finally {
   helper.kill();
 }

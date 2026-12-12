@@ -10,6 +10,11 @@
  *   panel  -> helper  {type:"tool_result", callId, content, isError}
  *   helper -> panel   {type:"done"} | {type:"error", message}
  *   panel  -> helper  {type:"reset"} | {type:"cancel"}
+ *   panel  -> helper  {type:"media", callId, op, args}      ffmpeg / Whisper / titles
+ *   helper -> panel   {type:"media_result", callId, ok, result | error}
+ *
+ * In API key mode the panel still connects (when a token is known) only for
+ * the media jobs; chat then goes straight to the API.
  *
  * Exposes globalThis.PCP_BRIDGE = { HelperBridge }.
  */
@@ -35,6 +40,9 @@
       this.closedByUser = false;
       this.retryTimer = null;
       this.capabilities = {};
+      this.media = null; // { ffmpeg, whisper, titles } from the helper
+      this.pending = {}; // media callId -> { resolve, reject, timer }
+      this.nextId = 1;
     }
 
     connect(capabilities) {
@@ -75,10 +83,16 @@
         const wasReady = this.ready;
         this.ready = false;
         this.ws = null;
+        this.media = null;
         if (this.turn) {
           this.turn.reject(new Error("The connection to the helper was lost."));
           this.turn = null;
         }
+        Object.keys(this.pending).forEach((id) => {
+          clearTimeout(this.pending[id].timer);
+          this.pending[id].reject(new Error("The connection to the helper was lost."));
+        });
+        this.pending = {};
         if (event && event.code === 4001) {
           this.onStatus("error", "The helper rejected the pairing token. Copy the token the helper printed into Settings.");
           return;
@@ -113,6 +127,7 @@
       switch (msg.type) {
         case "ready":
           this.ready = true;
+          this.media = msg.media || null;
           this.onStatus("connected", msg.info || "");
           break;
         case "text":
@@ -130,6 +145,15 @@
             out = { content: String(e && e.message ? e.message : e), isError: true };
           }
           this.send({ type: "tool_result", callId: msg.callId, content: out.content, isError: !!out.isError });
+          break;
+        }
+        case "media_result": {
+          const job = this.pending[msg.callId];
+          if (!job) return;
+          delete this.pending[msg.callId];
+          clearTimeout(job.timer);
+          if (msg.ok) job.resolve(msg.result);
+          else job.reject(new Error(msg.error || "Media job failed"));
           break;
         }
         case "done":
@@ -164,6 +188,20 @@
           // Suggestion mode: read-only tools, separate one-shot session.
           readOnly: !!env.readOnly,
         });
+      });
+    }
+
+    /** Runs an ffmpeg / Whisper / title job in the helper. */
+    mediaRequest(op, args, timeoutMs) {
+      if (!this.ready) return Promise.reject(new Error("The helper is not connected."));
+      const callId = "m" + this.nextId++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          delete this.pending[callId];
+          reject(new Error("The helper did not answer in time (" + op + ")."));
+        }, timeoutMs || 15 * 60 * 1000);
+        this.pending[callId] = { resolve: resolve, reject: reject, timer: timer };
+        this.send({ type: "media", callId: callId, op: op, args: args || {} });
       });
     }
 

@@ -27,13 +27,14 @@
           <p class="hint" data-i18n="settings.apiKey.hint">Stored in UXP secure storage on this computer.</p>
         </div>
 
-        <div id="subFields" class="hidden">
+        <div id="helperFields">
           <label data-i18n="settings.port">Helper port</label>
           <input id="port" type="number" value="8765" />
           <label data-i18n="settings.token">Pairing token</label>
           <input id="token" type="password" placeholder="printed by the helper" />
           <div class="row"><button id="btnFindToken" class="ghost" data-i18n="btn.findToken">Find automatically</button></div>
-          <p class="hint" data-i18n="settings.sub.hint">Runs on your own Claude subscription through the local helper. Personal use only.</p>
+          <p id="subHint" class="hint hidden" data-i18n="settings.sub.hint">Runs on your own Claude subscription through the local helper. Personal use only.</p>
+          <p id="apiHelperHint" class="hint" data-i18n="settings.helper.optional">Optional in API key mode: the helper adds silence and shot detection, Whisper and titles.</p>
         </div>
 
         <label data-i18n="settings.model">Model</label>
@@ -72,6 +73,8 @@
     <script src="src/tools.js"></script>
     <script src="src/i18n.js"></script>
     <script src="src/premiere.js"></script>
+    <script src="src/analysis.js"></script>
+    <script src="src/effects.js"></script>
     <script src="src/anthropic.js"></script>
     <script src="src/bridge.js"></script>
     <script src="src/main.js"></script>
