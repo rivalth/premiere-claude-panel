@@ -37,6 +37,19 @@
           <p id="apiHelperHint" class="hint" data-i18n="settings.helper.optional">Optional in API key mode: the helper adds silence and shot detection, Whisper and titles.</p>
         </div>
 
+        <div id="templateFields">
+          <label data-i18n="settings.templates">Title template for this project</label>
+          <select id="templateSelect"></select>
+          <div class="row">
+            <input id="templateName" type="text" data-i18n-placeholder="settings.templates.name" placeholder="Name for a new template" />
+          </div>
+          <div class="row">
+            <button id="btnAddTemplate" class="ghost" data-i18n="btn.addTemplate">Add template...</button>
+            <button id="btnRemoveTemplate" class="ghost" data-i18n="btn.removeTemplate">Remove</button>
+          </div>
+          <p id="templateNote" class="hint"></p>
+        </div>
+
         <label data-i18n="settings.model">Model</label>
         <select id="model">
           <option value="claude-opus-5-5">Claude Opus 5.5</option>

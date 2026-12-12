@@ -8,7 +8,7 @@
 // Needs the `zip` command (preinstalled on GitHub's Ubuntu and macOS runners).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,8 +44,8 @@ zip(pluginStage, join(dist, "premiere-claude-panel.ccx"), readdirSync(pluginStag
 // 2. Helper (keeps the repo layout so helper/src can require ../../plugin/src/tools.js)
 const helperRoot = join(stage, "helper-pkg", "premiere-claude-panel");
 mkdirSync(join(helperRoot, "plugin", "src"), { recursive: true });
-for (const item of ["src", "package.json", "package-lock.json"]) {
-  cpSync(join(root, "helper", item), join(helperRoot, "helper", item), { recursive: true });
+for (const item of ["src", "templates", "package.json", "package-lock.json"]) {
+  if (existsSync(join(root, "helper", item))) cpSync(join(root, "helper", item), join(helperRoot, "helper", item), { recursive: true });
 }
 cpSync(join(root, "plugin", "src", "tools.js"), join(helperRoot, "plugin", "src", "tools.js"));
 setJsonVersion(join(helperRoot, "helper", "package.json"), (p) => (p.version = version));

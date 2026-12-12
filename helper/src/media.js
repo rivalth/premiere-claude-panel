@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { renderTitle } from "./titles.js";
+import { TemplateLibrary } from "./mogrt.js";
 
 const JOB_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -71,6 +72,12 @@ export class Media {
     this.ffmpeg = findProgram(config.ffmpegPath, ["ffmpeg"]);
     this.whisper = findProgram(config.whisperPath, ["whisper-cli", "whisper-cpp"], "--help");
     this.whisperModel = config.whisperModel && existsSync(config.whisperModel) ? config.whisperModel : null;
+    this.templates = config.configDir ? new TemplateLibrary(config.configDir, config.defaultTemplate) : null;
+  }
+
+  requireTemplates() {
+    if (!this.templates) throw new Error("Template library is not available.");
+    return this.templates;
   }
 
   info() {
@@ -78,6 +85,7 @@ export class Media {
       ffmpeg: !!this.ffmpeg,
       whisper: !!(this.ffmpeg && this.whisper && this.whisperModel),
       titles: true,
+      templates: !!this.templates,
     };
   }
 
@@ -192,6 +200,18 @@ export class Media {
         // so the project still finds them after a move.
         const dir = typeof args.dir === "string" && isAbsolute(args.dir) ? args.dir : join(this.config.titlesDir || tmpdir(), "titles");
         return renderTitle(args, dir);
+      }
+      case "template_list":
+        return this.requireTemplates().list(args.project);
+      case "template_add":
+        return this.requireTemplates().add(args);
+      case "template_remove":
+        return this.requireTemplates().remove(args.id);
+      case "template_assign":
+        return this.requireTemplates().assign(args.project, args.id || null);
+      case "mogrt_title": {
+        const dir = typeof args.dir === "string" && isAbsolute(args.dir) ? args.dir : join(this.config.titlesDir || tmpdir(), "titles");
+        return this.requireTemplates().makeTitle(args.project, args, dir);
       }
       default:
         throw new Error(`Unknown media operation: ${op}`);
