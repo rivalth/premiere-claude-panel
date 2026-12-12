@@ -35,7 +35,7 @@ An open-source **Adobe Premiere Pro UXP plugin** that adds a Claude chat panel i
 | 🔲 | Crop | ✅ | Through the Crop effect (Left, Top, Right, Bottom) |
 | 🌗 | Video transitions (e.g. Cross Dissolve) | ✅ | At the start or end of clips, with a duration |
 | 🔊 | Clip volume in dB, fades and ducking with keyframes | ✅ *experimental* | Volume > Level; the dB conversion is read back and reported |
-| 🔤 | Titles and lower thirds | ✅ helper | Drawn by the helper as transparent images and placed on a track, with fades. Not editable as Premiere text |
+| 🔤 | Titles and lower thirds | ✅ helper | Drawn by the helper as transparent images and placed on a track, with fades. With your own template (see below) they are editable text instead |
 | 📦 | Nest clips into a sequence | ✅ *experimental* | Built from subsequence + replace, since the API has no Nest call. Asks you to confirm first |
 | ⏯️ | Move the playhead | ✅ | |
 | ↩️ | Undo | ✅ | Each tool call is one Ctrl+Z / Cmd+Z step |
@@ -140,7 +140,9 @@ Use this to run the code straight from the repository, for example to change it.
    ```
    Paste the printed pairing token into **Settings > Subscription**, then **Save**.
 
-Helper commands: `npm run token` prints the token again, `npm run rotate-token` makes a new one, `node src/index.js --check` shows which media tools it found. The helper keeps its settings in `~/.premiere-claude-panel/helper.json` (Windows: `C:\Users\<you>\.premiere-claude-panel\helper.json`); set `PCP_PORT` to use another port than 8765. To point it at a specific ffmpeg or Whisper, add `"ffmpegPath"`, `"whisperPath"` (the `whisper-cli` program) and `"whisperModel"` (a `ggml-*.bin` file) to that file and restart the helper.
+Helper commands: `npm run token` prints the token again, `npm run rotate-token` makes a new one, `node src/index.js --check` shows which media tools it found. The helper keeps its settings in `~/.premiere-claude-panel/helper.json` (Windows: `C:\Users\<you>\.premiere-claude-panel\helper.json`); set `PCP_PORT` to use another port than 8765. **Editable titles (optional, off by default).** Export a title from Premiere's Essential Graphics panel (or After Effects) as a Motion Graphics template and save it as `~/.premiere-claude-panel/templates/title.mogrt` (Windows: `C:\Users\<you>\.premiere-claude-panel\templates\title.mogrt`), then restart the helper. Titles then come from that template as editable text: the helper writes the text into a copy of the template (first text field = title, second = subtitle) and the panel inserts it. Without a template, or if inserting it fails, titles are images. Use a template you made or have the right to use.
+
+To point it at a specific ffmpeg or Whisper, add `"ffmpegPath"`, `"whisperPath"` (the `whisper-cli` program) and `"whisperModel"` (a `ggml-*.bin` file) to that file and restart the helper.
 
 ## Using it
 
@@ -192,6 +194,7 @@ Run on Windows first, then macOS:
 - [ ] Motion Position units: does `get_clip_effects` show 0..1 or pixels? Scale/Rotation/Opacity keyframes land at the right times (also on a still image)
 - [ ] `set_clip_volume`: -6 dB in the panel shows -6 dB in Effect Controls
 - [ ] Crop effect, Cross Dissolve and `add_title` (lower third with fade) look right
+- [ ] With `templates/title.mogrt` in place: `add_title` inserts editable text at the right time, and other clips do not move
 - [ ] `nest_clips` replaces the range with one nested sequence and Ctrl+Z steps bring the clips back
 
 ## Releases

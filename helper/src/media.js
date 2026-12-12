@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { renderTitle } from "./titles.js";
+import { makeTitleMogrt, templatePath } from "./mogrt.js";
 
 const JOB_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -78,6 +79,8 @@ export class Media {
       ffmpeg: !!this.ffmpeg,
       whisper: !!(this.ffmpeg && this.whisper && this.whisperModel),
       titles: true,
+      // Editable titles: only when the user has added a template.
+      mogrtTitles: !!templatePath(this.config, this.config.configDir || ""),
     };
   }
 
@@ -192,6 +195,12 @@ export class Media {
         // so the project still finds them after a move.
         const dir = typeof args.dir === "string" && isAbsolute(args.dir) ? args.dir : join(this.config.titlesDir || tmpdir(), "titles");
         return renderTitle(args, dir);
+      }
+      case "mogrt_title": {
+        const template = templatePath(this.config, this.config.configDir || "");
+        if (!template) throw new Error("No title template. Put a .mogrt at ~/.premiere-claude-panel/templates/title.mogrt.");
+        const dir = typeof args.dir === "string" && isAbsolute(args.dir) ? args.dir : join(this.config.titlesDir || tmpdir(), "titles");
+        return makeTitleMogrt(template, args, dir);
       }
       default:
         throw new Error(`Unknown media operation: ${op}`);

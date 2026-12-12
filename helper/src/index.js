@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import { loadConfig, CONFIG_FILE, WORK_DIR } from "./config.js";
+import { loadConfig, CONFIG_DIR, CONFIG_FILE, WORK_DIR } from "./config.js";
 import { toZodShape } from "./schema.js";
 import { Media } from "./media.js";
 
@@ -48,7 +48,7 @@ if (args.has("--print-token")) {
   process.exit(0);
 }
 
-const media = new Media({ ...config, titlesDir: WORK_DIR });
+const media = new Media({ ...config, titlesDir: WORK_DIR, configDir: CONFIG_DIR });
 if (args.has("--check")) {
   console.log(JSON.stringify({ ffmpeg: media.ffmpeg, whisper: media.whisper, whisperModel: media.whisperModel }, null, 2));
   process.exit(0);

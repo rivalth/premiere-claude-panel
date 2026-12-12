@@ -281,6 +281,7 @@
     if (state.bridge) state.bridge.close();
     state.bridge = null;
     globalThis.PCP_MEDIA = null;
+    globalThis.PCP_MEDIA_INFO = null;
     if (!state.token) {
       refreshStatus();
       return;
@@ -294,8 +295,10 @@
           globalThis.PCP_MEDIA = function (op, args) {
             return bridge.mediaRequest(op, args);
           };
+          globalThis.PCP_MEDIA_INFO = bridge.media || {};
         } else if (status !== "connecting") {
           globalThis.PCP_MEDIA = null;
+          globalThis.PCP_MEDIA_INFO = null;
         }
         refreshCapabilities().catch(function () {});
         // In API key mode the helper is optional; its state shows in Settings only.

@@ -626,6 +626,65 @@
    * title as a transparent PNG the size of the frame, and it is placed on a
    * video track like any other still.
    */
+  /** Imports a title image and overwrites it onto the track; returns the new clip or null. */
+  async function placeImageTitle(project, sequence, path, start, trackIndex) {
+    const imported = await P.executeTool("import_media", { paths: [path], binName: "Titles" });
+    if (!imported.imported || !imported.imported.length) throw new Error("Premiere did not import the title image " + path);
+    const itemId = imported.imported[0].id;
+    let item = null;
+    const rootItem = await project.getRootItem();
+    const stack = [rootItem];
+    while (stack.length && !item) {
+      const folder = stack.pop();
+      for (const child of await folder.getItems()) {
+        if (child.getId && child.getId() === itemId) {
+          item = child;
+          break;
+        }
+        const sub = ppro.FolderItem.cast(child);
+        if (sub && !ppro.ClipProjectItem.cast(child)) stack.push(sub);
+      }
+    }
+    if (!item) throw new Error("Imported title not found in the project.");
+    const editor = ppro.SequenceEditor.getEditor(sequence);
+    U.runTransaction(project, "Add title", function () {
+      return [editor.createOverwriteItemAction(item, U.ticks(start), trackIndex, 0)];
+    });
+    if (trackIndex >= (await sequence.getVideoTrackCount())) return null;
+    const track = await sequence.getVideoTrack(trackIndex);
+    for (const clip of U.trackClips(track)) {
+      const st = (await clip.getStartTime()).seconds;
+      if (Math.abs(st - start) > 0.05) continue;
+      const pi = await clip.getProjectItem();
+      if (pi && pi.getId() === itemId) return clip;
+    }
+    return null;
+  }
+
+  /**
+   * Inserts a .mogrt title. insertMogrtFromPath makes an insert (ripple) edit,
+   * so the title goes in at the end of the sequence, where nothing moves, and
+   * is then moved to its place.
+   */
+  async function placeTemplateTitle(project, sequence, path, start, trackIndex) {
+    const editor = ppro.SequenceEditor.getEditor(sequence);
+    if (typeof editor.insertMogrtFromPath !== "function") throw new Error("This Premiere version cannot insert templates.");
+    const end = (await sequence.getEndTime()).seconds;
+    let items = null;
+    project.lockedAccess(function () {
+      items = editor.insertMogrtFromPath(path, U.ticks(end), trackIndex, 0);
+    });
+    if (items && typeof items.then === "function") items = await items;
+    if (!items || !items.length) throw new Error("Premiere did not insert the template.");
+    const shift = ppro.TickTime.createWithSeconds(start - end);
+    U.runTransaction(project, "Move title into place", function () {
+      return items.map(function (it) {
+        return it.createMoveAction(shift);
+      });
+    });
+    return items[0];
+  }
+
   async function addTitle(input) {
     if (typeof root.PCP_MEDIA !== "function") throw new Error("Titles need the helper program. Start it and check Settings.");
     const project = await U.getProject();
@@ -644,60 +703,45 @@
     } catch (e) {
       /* keep 1080p */
     }
-    const rendered = await root.PCP_MEDIA("title", {
-      text: input.text,
-      subtitle: input.subtitle || "",
-      style: input.style,
-      position: input.position,
-      fontSize: Number(input.fontSize) > 0 ? Number(input.fontSize) : 0,
-      color: input.color || "",
-      background: input.background || "",
-      width: width,
-      height: height,
-      dir: projectTitlesDir(project),
-    });
-
-    const imported = await P.executeTool("import_media", { paths: [rendered.path], binName: "Titles" });
-    if (!imported.imported || !imported.imported.length) throw new Error("Premiere did not import the title image " + rendered.path);
-    const itemId = imported.imported[0].id;
-    let item = null;
-    const rootItem = await project.getRootItem();
-    const stack = [rootItem];
-    while (stack.length && !item) {
-      const folder = stack.pop();
-      for (const child of await folder.getItems()) {
-        if (child.getId && child.getId() === itemId) {
-          item = child;
-          break;
-        }
-        const sub = ppro.FolderItem.cast(child);
-        if (sub && !ppro.ClipProjectItem.cast(child)) stack.push(sub);
-      }
-    }
-    if (!item) throw new Error("Imported title not found in the project.");
-
     const vCount = await sequence.getVideoTrackCount();
     const trackIndex = Number.isInteger(input.videoTrackIndex) && input.videoTrackIndex >= 0 ? input.videoTrackIndex : vCount;
-    const editor = ppro.SequenceEditor.getEditor(sequence);
-    U.runTransaction(project, "Add title", function () {
-      return [editor.createOverwriteItemAction(item, U.ticks(start), trackIndex, 0)];
-    });
-
-    // Find the new clip and give it the requested length.
+    const notes = [];
     let placed = null;
-    if (trackIndex < (await sequence.getVideoTrackCount())) {
-      const track = await sequence.getVideoTrack(trackIndex);
-      for (const clip of U.trackClips(track)) {
-        const st = (await clip.getStartTime()).seconds;
-        if (Math.abs(st - start) > 0.05) continue;
-        const pi = await clip.getProjectItem();
-        if (pi && pi.getId() === itemId) {
-          placed = clip;
-          break;
-        }
+    let file = null;
+    let kind = "image";
+
+    // Editable text from the user's own .mogrt template, when there is one.
+    const info = root.PCP_MEDIA_INFO || {};
+    if (info.mogrtTitles) {
+      try {
+        const made = await root.PCP_MEDIA("mogrt_title", { text: input.text, subtitle: input.subtitle || "", dir: projectTitlesDir(project) });
+        file = made.path;
+        placed = await placeTemplateTitle(project, sequence, made.path, start, trackIndex);
+        kind = "text";
+      } catch (e) {
+        notes.push("Template title failed, used an image instead: " + (e && e.message ? e.message : e));
+        placed = null;
+        file = null;
       }
     }
-    const notes = [];
+
+    if (!file) {
+      const rendered = await root.PCP_MEDIA("title", {
+        text: input.text,
+        subtitle: input.subtitle || "",
+        style: input.style,
+        position: input.position,
+        fontSize: Number(input.fontSize) > 0 ? Number(input.fontSize) : 0,
+        color: input.color || "",
+        background: input.background || "",
+        width: width,
+        height: height,
+        dir: projectTitlesDir(project),
+      });
+      file = rendered.path;
+      placed = await placeImageTitle(project, sequence, rendered.path, start, trackIndex);
+    }
+
     if (!placed) {
       notes.push("The title was placed but could not be found again to set its length and fades.");
     } else {
@@ -711,7 +755,14 @@
       const fade = Math.min(Number(input.fadeSeconds) || 0, duration / 2);
       if (fade > 0) {
         try {
-          const info = await resolveClip(sequence, { trackType: "video", trackIndex: trackIndex, clipIndex: U.trackClips(await sequence.getVideoTrack(trackIndex)).indexOf(placed) });
+          // Find the clip by its start time; track item objects are not reused.
+          const trackItems = U.trackClips(await sequence.getVideoTrack(trackIndex));
+          let clipIndex = -1;
+          for (let i = 0; i < trackItems.length && clipIndex === -1; i++) {
+            if (Math.abs((await trackItems[i].getStartTime()).seconds - start) < 0.05) clipIndex = i;
+          }
+          if (clipIndex === -1) throw new Error("title clip not found on the track");
+          const info = await resolveClip(sequence, { trackType: "video", trackIndex: trackIndex, clipIndex: clipIndex });
           const comp = await findComponent(info.chain, "Opacity");
           const end = start + duration;
           await applyParamChanges(project, info, comp.component, [
@@ -727,7 +778,8 @@
     }
     return {
       title: input.text,
-      file: rendered.path,
+      kind: kind === "text" ? "editable text (template)" : "image",
+      file: file,
       videoTrack: "V" + (trackIndex + 1),
       startSeconds: start,
       endSeconds: start + duration,

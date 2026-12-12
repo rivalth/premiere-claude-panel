@@ -17,6 +17,7 @@ function fakeModules() {
   const applied = [];
   const requests = [];
   const markerList = [];
+  const inserted = [];
   const tick = (s) => ({ seconds: s, ticks: String(s * 254016000000) });
   const chainFor = () => {
     let timeVarying = false;
@@ -117,7 +118,15 @@ function fakeModules() {
           })),
       }),
     },
-    SequenceEditor: { getEditor: () => ({ createOverwriteItemAction: (item, t, v, a) => ({ kind: "overwrite", name: item.name, at: t.seconds, v }) }) },
+    SequenceEditor: {
+      getEditor: () => ({
+        createOverwriteItemAction: (item, t, v, a) => ({ kind: "overwrite", name: item.name, at: t.seconds, v }),
+        insertMogrtFromPath: (path, t, v, a) => {
+          inserted.push({ path, at: t.seconds, v });
+          return [{ createMoveAction: (by) => ({ kind: "move", by: by.seconds }), createSetEndAction: (e) => ({ kind: "end", at: e.seconds }) }];
+        },
+      }),
+    },
     ClipProjectItem: { cast: (x) => (x && x.isClip ? x : null) },
     FolderItem: { cast: (x) => (x && x.isFolder ? x : null) },
     Keyframe: { INTERPOLATION_MODE_LINEAR: 0, INTERPOLATION_MODE_BEZIER: 1, INTERPOLATION_MODE_HOLD: 2 },
@@ -173,7 +182,7 @@ function fakeModules() {
     return { ok: true, status: 200, text: async () => JSON.stringify(reply) };
   };
   window.require = (name) => ({ premierepro: ppro, uxp }[name]);
-  window.__test = { applied, requests };
+  window.__test = { applied, requests, inserted };
 }
 
 const browser = await chromium.launch();
@@ -307,6 +316,28 @@ try {
   const placed = (await page3.evaluate(() => window.__test.applied)).find((a) => a.label === "Add title");
   assert.equal(placed.actions[0].at, 2);
   assert.equal(placed.actions[0].v, 1, "new track above V1");
+  assert.equal(title.kind, "image", "no template: image title");
+
+  // With the user's own template, titles become editable text from a .mogrt copy.
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { zipSync, strToU8 } = createRequire(join(root, "helper/package.json"))("fflate");
+  mkdirSync(join(home, ".premiere-claude-panel/templates"), { recursive: true });
+  const def = { clientControls: [{ id: "t", value: { strDB: [{ str: "Title" }] } }] };
+  writeFileSync(join(home, ".premiere-claude-panel/templates/title.mogrt"), zipSync({ "definition.json": strToU8(JSON.stringify(def)) }));
+  await page3.reload();
+  await page3.waitForFunction(() => window.PCP_MEDIA_INFO && window.PCP_MEDIA_INFO.mogrtTitles, null, { timeout: 5000 });
+  const editable = await page3.evaluate(() =>
+    window.PCP_PREMIERE.executeTool("add_title", {
+      text: "Merhaba", subtitle: "", style: "plain", position: "center", startSeconds: 2, durationSeconds: 3,
+      videoTrackIndex: -1, fontSize: 0, color: "", background: "", fadeSeconds: 0,
+    })
+  );
+  assert.equal(editable.kind, "editable text (template)", JSON.stringify(editable));
+  assert.match(editable.file, /\.mogrt$/);
+  const t3 = await page3.evaluate(() => window.__test);
+  assert.deepEqual(t3.inserted[0].at, 20, "inserted at the sequence end first");
+  assert.equal(t3.applied.find((a) => a.label === "Move title into place").actions[0].by, -18);
+  assert.equal(t3.applied.find((a) => a.label === "Set title length").actions[0].at, 5);
 } finally {
   helper.kill();
 }
