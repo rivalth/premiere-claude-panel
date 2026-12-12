@@ -1,0 +1,494 @@
+/*
+ * Panel UI: chat, settings and the glue between the two connection modes and
+ * the Premiere adapter.
+ */
+(function () {
+  "use strict";
+
+  const TOOLS = globalThis.PCP_TOOLS;
+  const PREMIERE = globalThis.PCP_PREMIERE;
+  const I18N = globalThis.PCP_I18N;
+  const t = I18N.t;
+
+  const $ = function (id) {
+    return document.getElementById(id);
+  };
+
+  const KEY_SECRET_API = "pcp.apiKey";
+  const KEY_SECRET_TOKEN = "pcp.helperToken";
+  const KEY_SETTINGS = "pcp.settings";
+
+  const DEFAULTS = { mode: "api", model: "claude-opus-5-5", effort: "medium", port: 8765, suggest: false };
+
+  // Suggestion mode timing.
+  const POLL_MS = 4000; // how often the timeline is checked
+  const SETTLE_MS = 8000; // wait until the user has stopped editing
+  const MIN_GAP_MS = 90000; // at most one suggestion per this interval
+
+  const state = {
+    settings: Object.assign({}, DEFAULTS),
+    apiKey: "",
+    token: "",
+    apiSession: null,
+    bridge: null,
+    busy: false,
+    capabilities: { razor: false, frames: false },
+    suggest: { baseline: null, lastKey: null, changedAt: 0, lastRun: 0, timer: null },
+  };
+
+  // ---------- storage ----------
+
+  function secureStorage() {
+    try {
+      return require("uxp").storage.secureStorage;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function bytesToString(value) {
+    if (!value) return "";
+    if (typeof value === "string") return value;
+    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+    let s = "";
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return s;
+  }
+
+  async function readSecret(key) {
+    const store = secureStorage();
+    if (!store) return localStorage.getItem(key) || "";
+    try {
+      return bytesToString(await store.getItem(key));
+    } catch (e) {
+      return "";
+    }
+  }
+
+  async function writeSecret(key, value) {
+    const store = secureStorage();
+    if (!store) {
+      localStorage.setItem(key, value);
+      return;
+    }
+    if (value) await store.setItem(key, value);
+    else await store.removeItem(key);
+  }
+
+  function loadSettings() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY_SETTINGS) || "{}");
+      state.settings = Object.assign({}, DEFAULTS, saved);
+    } catch (e) {
+      state.settings = Object.assign({}, DEFAULTS);
+    }
+  }
+
+  // ---------- chat rendering ----------
+
+  function scrollDown() {
+    const chat = $("chat");
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  function addBubble(kind, text) {
+    const el = document.createElement("div");
+    el.className = "msg msg-" + kind;
+    el.textContent = text;
+    $("chat").appendChild(el);
+    scrollDown();
+    return el;
+  }
+
+  function addToolLine(name, input) {
+    const el = document.createElement("div");
+    el.className = "msg msg-tool";
+    const summary = summarizeInput(input);
+    el.textContent = (TOOLS.WRITE_TOOLS.indexOf(name) !== -1 ? "✎ " : "• ") + name + (summary ? "  " + summary : "");
+    $("chat").appendChild(el);
+    scrollDown();
+    return el;
+  }
+
+  function summarizeInput(input) {
+    try {
+      const s = JSON.stringify(input);
+      if (!s || s === "{}") return "";
+      return s.length > 140 ? s.slice(0, 137) + "..." : s;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function askConfirm(toolName, input) {
+    return new Promise(function (resolve) {
+      const card = document.createElement("div");
+      card.className = "msg msg-confirm";
+      const p = document.createElement("div");
+      p.textContent = t("msg.confirm", { tool: toolName });
+      const detail = document.createElement("div");
+      detail.className = "hint";
+      detail.textContent = summarizeInput(input);
+      const row = document.createElement("div");
+      row.className = "row";
+      const yes = document.createElement("button");
+      yes.className = "primary";
+      yes.textContent = t("btn.confirm");
+      const no = document.createElement("button");
+      no.className = "ghost";
+      no.textContent = t("btn.cancel");
+      const done = function (answer) {
+        yes.disabled = true;
+        no.disabled = true;
+        card.classList.add(answer ? "confirmed" : "declined");
+        resolve(answer);
+      };
+      yes.addEventListener("click", function () {
+        done(true);
+      });
+      no.addEventListener("click", function () {
+        done(false);
+      });
+      row.appendChild(yes);
+      row.appendChild(no);
+      card.appendChild(p);
+      card.appendChild(detail);
+      card.appendChild(row);
+      $("chat").appendChild(card);
+      scrollDown();
+    });
+  }
+
+  function setStatus(kind, text) {
+    const el = $("status");
+    el.className = "status status-" + kind;
+    el.textContent = text;
+  }
+
+  function setBusy(busy) {
+    state.busy = busy;
+    $("btnSend").disabled = busy;
+    $("btnStop").classList.toggle("hidden", !busy);
+    if (busy) setStatus("working", t("status.working"));
+    else refreshStatus();
+  }
+
+  function refreshStatus() {
+    if (state.settings.mode === "subscription") {
+      if (state.bridge && state.bridge.ready) setStatus("ok", t("status.connected"));
+      else setStatus("idle", t("status.disconnected"));
+    } else {
+      setStatus("idle", t("status.idle"));
+    }
+  }
+
+  // ---------- tools ----------
+
+  /** Runs one tool call from Claude and returns { content, isError }. */
+  async function runTool(name, input) {
+    const line = addToolLine(name, input);
+    if (TOOLS.CONFIRM_TOOLS.indexOf(name) !== -1) {
+      const ok = await askConfirm(name, input);
+      if (!ok) {
+        line.classList.add("tool-error");
+        return { content: "The user declined this edit. Do not retry it unless they ask.", isError: true };
+      }
+    }
+    try {
+      const result = await PREMIERE.executeTool(name, input);
+      line.classList.add("tool-ok");
+      if (result && Array.isArray(result.__content)) return { content: result.__content, isError: false };
+      return { content: JSON.stringify(result), isError: false };
+    } catch (e) {
+      const message = e && e.message ? e.message : String(e);
+      line.classList.add("tool-error");
+      line.textContent += "  ⚠ " + message;
+      return { content: "Error: " + message, isError: true };
+    }
+  }
+
+  async function refreshCapabilities() {
+    state.capabilities = await PREMIERE.getCapabilities();
+    $("capNote").textContent = state.capabilities.razor ? t("cap.razor.on") : t("cap.razor.off");
+  }
+
+  // ---------- connection modes ----------
+
+  function ensureApiSession() {
+    if (!state.apiSession) {
+      state.apiSession = new globalThis.PCP_API.ApiSession({
+        apiKey: state.apiKey,
+        model: state.settings.model,
+        effort: state.settings.effort,
+      });
+    }
+    state.apiSession.apiKey = state.apiKey;
+    state.apiSession.model = state.settings.model;
+    state.apiSession.effort = state.settings.effort;
+    return state.apiSession;
+  }
+
+  function connectBridge() {
+    if (state.bridge) state.bridge.close();
+    state.bridge = null;
+    if (state.settings.mode !== "subscription" || !state.token) {
+      refreshStatus();
+      return;
+    }
+    state.bridge = new globalThis.PCP_BRIDGE.HelperBridge({
+      port: Number(state.settings.port) || DEFAULTS.port,
+      token: state.token,
+      onStatus: function (status, detail) {
+        if (state.busy) return;
+        if (status === "connected") setStatus("ok", t("status.connected"));
+        else if (status === "connecting") setStatus("idle", t("status.connecting"));
+        else if (status === "error") setStatus("error", detail || t("status.error"));
+        else setStatus("idle", t("status.disconnected"));
+      },
+    });
+    state.bridge.connect(state.capabilities);
+  }
+
+  async function send() {
+    const text = $("input").value.trim();
+    if (!text || state.busy) return;
+
+    if (state.settings.mode === "api" && !state.apiKey) {
+      addBubble("system", t("msg.needKey"));
+      toggleSettings(true);
+      return;
+    }
+    if (state.settings.mode === "subscription" && !state.token) {
+      addBubble("system", t("msg.needToken"));
+      toggleSettings(true);
+      return;
+    }
+
+    $("input").value = "";
+    addBubble("user", text);
+    setBusy(true);
+    await refreshCapabilities();
+
+    const env = {
+      system: TOOLS.buildSystemPrompt(state.capabilities),
+      tools: TOOLS.getTools(state.capabilities).map(function (tool) {
+        return Object.assign({}, tool, { strict: true });
+      }),
+      capabilities: state.capabilities,
+      model: state.settings.model,
+      effort: state.settings.effort,
+      onText: function (chunk) {
+        addBubble("assistant", chunk);
+      },
+      runTool: runTool,
+    };
+
+    try {
+      if (state.settings.mode === "subscription") {
+        if (!state.bridge) connectBridge();
+        await state.bridge.sendChat(text, env);
+      } else {
+        await ensureApiSession().send(text, env);
+      }
+    } catch (e) {
+      addBubble("error", e && e.message ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ---------- suggestion mode ----------
+
+  async function snapshotTimeline() {
+    try {
+      const fp = await PREMIERE.getTimelineFingerprint();
+      state.suggest.baseline = fp;
+      state.suggest.lastKey = fp ? fp.key : null;
+      state.suggest.changedAt = 0;
+    } catch (e) {
+      /* no project open */
+    }
+  }
+
+  async function pollTimeline() {
+    const sg = state.suggest;
+    if (!state.settings.suggest || state.busy) return;
+    let fp;
+    try {
+      fp = await PREMIERE.getTimelineFingerprint();
+    } catch (e) {
+      return;
+    }
+    if (!fp) return;
+    if (!sg.baseline) {
+      sg.baseline = fp;
+      sg.lastKey = fp.key;
+      return;
+    }
+    if (fp.key !== sg.lastKey) {
+      sg.lastKey = fp.key;
+      sg.changedAt = Date.now();
+      return;
+    }
+    const settled = sg.changedAt && Date.now() - sg.changedAt >= SETTLE_MS;
+    if (settled && fp.key !== sg.baseline.key && Date.now() - sg.lastRun >= MIN_GAP_MS) {
+      const summary = PREMIERE.describeChange(sg.baseline, fp);
+      sg.baseline = fp;
+      sg.changedAt = 0;
+      sg.lastRun = Date.now();
+      await runSuggestion(summary);
+    }
+  }
+
+  async function runSuggestion(summary) {
+    if (state.busy) return;
+    if (state.settings.mode === "api" && !state.apiKey) return;
+    if (state.settings.mode === "subscription" && !(state.bridge && state.bridge.ready)) return;
+    setBusy(true);
+    try {
+      await refreshCapabilities();
+      const env = {
+        system: TOOLS.buildSystemPrompt(state.capabilities),
+        tools: TOOLS.getTools(state.capabilities, { readOnly: true }).map(function (tool) {
+          return Object.assign({}, tool, { strict: true });
+        }),
+        capabilities: state.capabilities,
+        model: state.settings.model,
+        effort: "low",
+        readOnly: true,
+        onText: function (chunk) {
+          addBubble("suggestion", "💡 " + chunk);
+        },
+        runTool: runTool,
+      };
+      const prompt = TOOLS.buildSuggestionPrompt(summary);
+      if (state.settings.mode === "subscription") {
+        await state.bridge.sendChat(prompt, env);
+      } else {
+        // One-shot session: suggestions do not enter the main chat history.
+        const session = new globalThis.PCP_API.ApiSession({ apiKey: state.apiKey, model: state.settings.model, effort: "low" });
+        await session.send(prompt, env);
+      }
+    } catch (e) {
+      addBubble("error", (e && e.message ? e.message : String(e)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startSuggestionLoop() {
+    clearInterval(state.suggest.timer);
+    state.suggest.timer = null;
+    $("suggestToggle").checked = !!state.settings.suggest;
+    if (!state.settings.suggest) return;
+    snapshotTimeline();
+    state.suggest.timer = setInterval(function () {
+      pollTimeline();
+    }, POLL_MS);
+  }
+
+  function stop() {
+    if (state.settings.mode === "subscription") {
+      if (state.bridge) state.bridge.cancel();
+    } else if (state.apiSession) {
+      state.apiSession.cancel();
+    }
+  }
+
+  function newChat() {
+    if (state.busy) return;
+    if (state.apiSession) state.apiSession.reset();
+    if (state.bridge) state.bridge.reset();
+    $("chat").innerHTML = "";
+    addBubble("system", t("msg.newChat"));
+  }
+
+  // ---------- settings ----------
+
+  function toggleSettings(force) {
+    const panel = $("settings");
+    const show = typeof force === "boolean" ? force : panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !show);
+  }
+
+  function showModeFields() {
+    const sub = $("mode").value === "subscription";
+    $("apiFields").classList.toggle("hidden", sub);
+    $("subFields").classList.toggle("hidden", !sub);
+  }
+
+  function fillSettingsForm() {
+    $("mode").value = state.settings.mode;
+    $("model").value = state.settings.model;
+    $("effort").value = state.settings.effort;
+    $("port").value = String(state.settings.port);
+    $("apiKey").value = state.apiKey;
+    $("token").value = state.token;
+    showModeFields();
+  }
+
+  async function saveSettings() {
+    const previousMode = state.settings.mode;
+    state.settings = {
+      mode: $("mode").value,
+      model: $("model").value,
+      effort: $("effort").value,
+      port: parseInt($("port").value, 10) || DEFAULTS.port,
+      suggest: !!state.settings.suggest,
+    };
+    localStorage.setItem(KEY_SETTINGS, JSON.stringify(state.settings));
+    state.apiKey = $("apiKey").value.trim();
+    state.token = $("token").value.trim();
+    await writeSecret(KEY_SECRET_API, state.apiKey);
+    await writeSecret(KEY_SECRET_TOKEN, state.token);
+    if (previousMode !== state.settings.mode && state.apiSession) state.apiSession.reset();
+    connectBridge();
+    $("saveNote").textContent = t("settings.saved");
+    setTimeout(function () {
+      $("saveNote").textContent = "";
+    }, 2000);
+  }
+
+  // ---------- startup ----------
+
+  async function init() {
+    I18N.apply(document);
+    loadSettings();
+    state.apiKey = await readSecret(KEY_SECRET_API);
+    state.token = await readSecret(KEY_SECRET_TOKEN);
+    fillSettingsForm();
+    await refreshCapabilities();
+
+    $("btnSend").addEventListener("click", send);
+    $("btnStop").addEventListener("click", stop);
+    $("btnNew").addEventListener("click", newChat);
+    $("btnSettings").addEventListener("click", function () {
+      toggleSettings();
+    });
+    $("btnSave").addEventListener("click", saveSettings);
+    $("mode").addEventListener("change", showModeFields);
+    $("suggestToggle").addEventListener("change", function () {
+      state.settings.suggest = $("suggestToggle").checked;
+      localStorage.setItem(KEY_SETTINGS, JSON.stringify(state.settings));
+      addBubble("system", state.settings.suggest ? t("msg.suggestOn") : t("msg.suggestOff"));
+      startSuggestionLoop();
+    });
+    $("input").addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        send();
+      }
+    });
+
+    addBubble("system", t("msg.welcome"));
+    if (state.settings.mode === "api" && !state.apiKey) toggleSettings(true);
+    if (state.settings.mode === "subscription" && !state.token) toggleSettings(true);
+    connectBridge();
+    refreshStatus();
+    startSuggestionLoop();
+  }
+
+  init().catch(function (e) {
+    addBubble("error", "Startup failed: " + (e && e.message ? e.message : e));
+  });
+})();
