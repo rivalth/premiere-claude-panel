@@ -77,6 +77,9 @@ button:disabled {
 .settings .row {
   margin-top: 10px;
 }
+#subFields .row {
+  margin-top: 4px;
+}
 .settings .row button {
   margin-left: 0;
   margin-right: 8px;

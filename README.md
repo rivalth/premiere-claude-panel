@@ -14,7 +14,7 @@ An open-source **Adobe Premiere Pro UXP plugin** that adds a Claude chat panel i
 |---|---|:---:|---|
 | 👀 | Read the project, sequences, tracks, clips, markers, bins | ✅ | Claude inspects the timeline before it edits |
 | 🖼️ | See the picture (export still frames) | ✅ | `look_at_frames`, up to 6 frames per call, ~450 tokens each |
-| 💡 | Suggestion mode: tips while you edit by hand | ✅ | Optional toggle; read-only, never edits |
+| 💡 | Suggestion mode: flags real problems while you edit by hand | ✅ | Optional toggle; read-only, stays quiet when the edit is fine |
 | 📍 | Add markers (name, comment, duration, color) | ✅ | Many markers in one undo step |
 | 🗑️ | Delete markers | ✅ | Asks you to confirm first |
 | 📥 | Import media into a bin | ✅ | Windows and macOS paths, bin created if missing |
@@ -109,7 +109,7 @@ Open a sequence and write in the panel, for example:
 
 Removing clips and deleting markers always shows a confirmation card first. Every edit is one undo step.
 
-**Suggestion mode.** Tick **Suggestions** in the panel header. When you edit the timeline yourself and stop for a few seconds, Claude looks at what changed and gives up to three short tips. It only uses read tools in this mode, runs at most once every 90 seconds, and each suggestion is a separate, low-effort request.
+**Suggestion mode.** Tick **Suggestions** in the panel header. When you edit the timeline yourself and stop for a few seconds, Claude checks what changed. Staying quiet is the default: it only speaks up when it observed a concrete problem in the timeline data or the frames (a gap, a flash frame, a duplicated or disabled clip), with the time and track. Otherwise the status bar just shows "✓ Edit looks fine". It only uses read tools in this mode, runs at most once every 90 seconds, and each check is a separate, low-effort request.
 
 ## Privacy and security
 

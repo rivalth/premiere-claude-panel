@@ -26,7 +26,19 @@ const TOOL_TIMEOUT_MS = 120_000;
 const HELLO_TIMEOUT_MS = 5_000;
 const SERVER_NAME = "premiere";
 
-const args = new Set(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const args = new Set(argv);
+
+// --log-file <path>: append output to a file (used when started at login
+// without a console window by the installer).
+const logFileIndex = argv.indexOf("--log-file");
+if (logFileIndex !== -1 && argv[logFileIndex + 1]) {
+  const { createWriteStream } = await import("node:fs");
+  const stream = createWriteStream(argv[logFileIndex + 1], { flags: "a" });
+  const write = (...parts) => stream.write(parts.map(String).join(" ") + "\n");
+  console.log = write;
+  console.error = write;
+}
 const config = loadConfig({ rotateToken: args.has("--rotate-token") });
 
 if (args.has("--print-token")) {

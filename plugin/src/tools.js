@@ -224,11 +224,18 @@
    * Prompt for suggestion mode: the user edited the timeline by hand and wants
    * short, unprompted advice. Only read tools are available in this mode.
    */
+  /** Exact reply that means "nothing worth saying"; the panel hides it. */
+  const NO_SUGGESTION = "NO_SUGGESTION";
+
   function buildSuggestionPrompt(changeSummary) {
     return [
       "[Suggestion mode] The user just changed the active sequence by hand. Detected change: " + changeSummary,
-      "Look at the current state with the read tools (and look_at_frames if it helps), then give at most 3 short, concrete editing suggestions about the part that changed: pacing, continuity, gaps, jump cuts, audio levels, marker follow-ups and similar.",
-      "You cannot edit in this mode; the user will ask if they want a suggestion applied. If nothing is worth mentioning, reply with one short sentence saying it looks fine.",
+      "Check the part that changed with the read tools (and look_at_frames if the picture matters).",
+      "Saying nothing is the normal, expected outcome. Most edits are fine and need no comment.",
+      "Only point something out if you observed a concrete problem in the timeline data or the frames, for example a gap, a flash frame, a clip that ends mid-word in the transcript, a duplicated clip, a disabled clip, a jump in framing you actually saw. Name the time and track.",
+      "Do not give generic advice, matters of taste, or suggestions you are unsure about. Never invent issues to have something to say.",
+      "If there is no such problem, or you are not sure, reply with exactly " + NO_SUGGESTION + " and nothing else.",
+      "Otherwise give only the problems you found (usually one), one short sentence each. You cannot edit in this mode.",
     ].join("\n");
   }
 
@@ -241,6 +248,7 @@
     getTools: getTools,
     buildSystemPrompt: buildSystemPrompt,
     buildSuggestionPrompt: buildSuggestionPrompt,
+    NO_SUGGESTION: NO_SUGGESTION,
   };
 
   if (typeof module === "object" && module && module.exports) {

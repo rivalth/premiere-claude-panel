@@ -50,6 +50,13 @@ test("system prompt switches the cut strategy", () => {
   assert.match(TOOLS.buildSystemPrompt({ razor: true }), /razor_at/);
 });
 
+test("suggestion prompt makes silence the default", () => {
+  const prompt = TOOLS.buildSuggestionPrompt("V1: 3 -> 2 clips");
+  assert.match(prompt, new RegExp(TOOLS.NO_SUGGESTION));
+  assert.match(prompt, /Never invent issues/);
+  assert.doesNotMatch(prompt, /at most 3/);
+});
+
 test("JSON schemas convert to zod and validate sample input", () => {
   const shape = toZodShape(TOOLS.TOOLS.find((t) => t.name === "add_markers").input_schema);
   const schema = z.object(shape).strict();

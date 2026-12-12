@@ -75,6 +75,37 @@
     else await store.removeItem(key);
   }
 
+  /**
+   * Reads the pairing token and port the helper saved in the user's home
+   * folder, so the user does not have to copy the token by hand.
+   * Needs localFileSystem "fullAccess"; returns null when not possible.
+   */
+  async function readHelperConfig() {
+    try {
+      const home = require("os").homedir();
+      if (!home) return null;
+      const sep = home.indexOf("\\") !== -1 ? "\\" : "/";
+      const path = home + sep + ".premiere-claude-panel" + sep + "helper.json";
+      const text = await require("fs").readFile(path, { encoding: "utf-8" });
+      const config = JSON.parse(text);
+      return config && config.token ? config : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function autoFillToken() {
+    const config = await readHelperConfig();
+    if (!config) {
+      $("saveNote").textContent = t("settings.tokenNotFound");
+      return false;
+    }
+    $("token").value = config.token;
+    if (config.port) $("port").value = String(config.port);
+    $("saveNote").textContent = t("settings.tokenFound");
+    return true;
+  }
+
   function loadSettings() {
     try {
       const saved = JSON.parse(localStorage.getItem(KEY_SETTINGS) || "{}");
@@ -345,6 +376,8 @@
     if (state.settings.mode === "api" && !state.apiKey) return;
     if (state.settings.mode === "subscription" && !(state.bridge && state.bridge.ready)) return;
     setBusy(true);
+    const texts = [];
+    let failed = false;
     try {
       await refreshCapabilities();
       const env = {
@@ -357,9 +390,9 @@
         effort: "low",
         readOnly: true,
         onText: function (chunk) {
-          addBubble("suggestion", "💡 " + chunk);
+          texts.push(chunk);
         },
-        runTool: runTool,
+        runTool: runSilentTool,
       };
       const prompt = TOOLS.buildSuggestionPrompt(summary);
       if (state.settings.mode === "subscription") {
@@ -370,9 +403,29 @@
         await session.send(prompt, env);
       }
     } catch (e) {
+      failed = true;
       addBubble("error", (e && e.message ? e.message : String(e)));
     } finally {
       setBusy(false);
+    }
+    if (failed) return;
+    // Nothing found is the normal case: no chat bubble, just a quiet status note.
+    const text = texts.join("\n").trim();
+    if (!text || text.indexOf(TOOLS.NO_SUGGESTION) !== -1) {
+      setStatus("ok", t("status.looksFine"));
+    } else {
+      addBubble("suggestion", "💡 " + text);
+    }
+  }
+
+  /** Read tools for suggestion mode run without lines in the chat. */
+  async function runSilentTool(name, input) {
+    try {
+      const result = await PREMIERE.executeTool(name, input);
+      if (result && Array.isArray(result.__content)) return { content: result.__content, isError: false };
+      return { content: JSON.stringify(result), isError: false };
+    } catch (e) {
+      return { content: "Error: " + (e && e.message ? e.message : String(e)), isError: true };
     }
   }
 
@@ -456,6 +509,14 @@
     loadSettings();
     state.apiKey = await readSecret(KEY_SECRET_API);
     state.token = await readSecret(KEY_SECRET_TOKEN);
+    if (!state.token) {
+      const config = await readHelperConfig();
+      if (config) {
+        state.token = config.token;
+        if (config.port) state.settings.port = config.port;
+        await writeSecret(KEY_SECRET_TOKEN, state.token);
+      }
+    }
     fillSettingsForm();
     await refreshCapabilities();
 
@@ -467,6 +528,7 @@
     });
     $("btnSave").addEventListener("click", saveSettings);
     $("mode").addEventListener("change", showModeFields);
+    $("btnFindToken").addEventListener("click", autoFillToken);
     $("suggestToggle").addEventListener("change", function () {
       state.settings.suggest = $("suggestToggle").checked;
       localStorage.setItem(KEY_SETTINGS, JSON.stringify(state.settings));
