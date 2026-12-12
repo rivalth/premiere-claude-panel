@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  helper:
+    name: Helper tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: helper/package-lock.json
+      - run: npm ci
+        working-directory: helper
+      - run: npm test
+        working-directory: helper
+
+  panel:
+    name: Panel smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: helper/package-lock.json
+      - run: npm ci
+        working-directory: helper
+      - name: Install Playwright
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright
+          npx --prefix "$RUNNER_TEMP/pw" playwright install --with-deps chromium
+      - name: Run smoke test
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/panel-smoke.mjs
+
+  installers:
+    name: Installer scripts
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse install.ps1
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/installer/install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | Format-List | Out-String | Write-Error; exit 1 }
+          Write-Host "install.ps1 parses"
+      - name: Check install.sh
+        shell: bash
+        run: bash -n installer/install.sh
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build release files
+        run: node scripts/package.mjs "$(node scripts/next-version.mjs)"
+      - name: Check the .ccx
+        run: unzip -l dist/premiere-claude-panel.ccx | grep -q " manifest.json$"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-preview
+          path: dist/
+          retention-days: 7

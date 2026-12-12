@@ -1,0 +1,93 @@
+name: Release
+
+# Every merge to main publishes a release with the next version number.
+# The bump comes from the commit messages since the last tag (see
+# scripts/next-version.mjs): "#major" or "BREAKING CHANGE" -> major,
+# "feat:" or "#minor" -> minor, otherwise patch. Add "#skip-release" to a
+# commit message to merge without releasing. A release can also be started by
+# hand from the Actions tab with a chosen bump.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: ${{ !contains(github.event.head_commit.message, '#skip-release') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: helper/package-lock.json
+      - run: npm ci && npm test
+        working-directory: helper
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Work out the version
+        id: version
+        env:
+          BUMP: ${{ github.event.inputs.bump != 'auto' && github.event.inputs.bump || '' }}
+        run: |
+          version="$(node scripts/next-version.mjs)"
+          if git rev-parse "v$version" >/dev/null 2>&1; then
+            echo "Tag v$version already exists" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version"
+
+      - name: Build release files
+        run: node scripts/package.mjs "${{ steps.version.outputs.version }}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cat > notes.md <<NOTES
+          ## Install
+
+          **Windows** (PowerShell):
+          \`\`\`powershell
+          irm https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/install.ps1 | iex
+          \`\`\`
+
+          **macOS** (Terminal):
+          \`\`\`bash
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/install.sh | bash -s -- --version ${VERSION}
+          \`\`\`
+
+          Or download \`premiere-claude-panel.ccx\` and double-click it. Subscription mode (helper) is for personal use only; see the README.
+          NOTES
+          gh release create "v${VERSION}" dist/* \
+            --target "${GITHUB_SHA}" \
+            --title "v${VERSION}" \
+            --notes-file notes.md \
+            --generate-notes

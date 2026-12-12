@@ -55,9 +55,33 @@ Choose the mode in the panel's **Settings**.
 
 ## Installation
 
-A one-click installer for Windows and macOS is planned. Until then:
+### Quick install (recommended)
 
-### Windows
+The installer downloads the latest release, installs the panel with Adobe's plugin installer, and asks whether you also want the subscription helper (personal use). If you say yes, it checks Node.js (installs it with winget / Homebrew when missing), sets up the helper, starts it at login, and the panel finds the pairing token by itself.
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://github.com/rivalth/premiere-claude-panel/releases/latest/download/install.ps1 | iex
+```
+
+**macOS** (Terminal):
+
+```bash
+curl -fsSL https://github.com/rivalth/premiere-claude-panel/releases/latest/download/install.sh | bash
+```
+
+Then restart Premiere and open **Window > UXP Plugins > Claude Panel**. For API key mode, paste your key in **Settings**. For subscription mode, choose **Subscription** in Settings, press **Find automatically**, then **Save**.
+
+Prefer to click? Download `premiere-claude-panel.ccx` from the [latest release](https://github.com/rivalth/premiere-claude-panel/releases/latest) and double-click it; Creative Cloud installs the panel.
+
+Uninstall the helper: run the same script with `-Uninstall` (Windows: save it as `install.ps1`, then `.\install.ps1 -Uninstall`) or `bash -s -- --uninstall` (macOS). Remove the panel from Creative Cloud > Stock & Marketplace > Plugins.
+
+### Manual install (developers)
+
+Use this to run the code straight from the repository, for example to change it.
+
+#### Windows
 
 1. **Get the code.** Download this repository as a ZIP from GitHub (Code > Download ZIP) and unzip it, for example to `C:\Tools\premiere-claude-panel`.
 2. **Enable developer mode.** Open Creative Cloud > All apps > install **UXP Developer Tools**. Start Premiere, then start UXP Developer Tools **as administrator** and accept "Enable Developer Mode". If it does not stick, create `%CommonProgramFiles%\Adobe\UXP\Developer\settings.json` with `{ "developer": true }`.
@@ -74,9 +98,9 @@ A one-click installer for Windows and macOS is planned. Until then:
    npm install
    npm start
    ```
-   The helper prints a **pairing token**. In the panel open **Settings**, choose **Subscription**, paste the token, **Save**. The status turns green. Leave the helper window open while you work. The helper only listens on `127.0.0.1`, so Windows Firewall should not prompt.
+   The helper prints a **pairing token**. In the panel open **Settings**, choose **Subscription**, press **Find automatically** (or paste the token), **Save**. The status turns green. Leave the helper window open while you work. The helper only listens on `127.0.0.1`, so Windows Firewall should not prompt.
 
-### macOS
+#### macOS
 
 1. **Get the code.** Download the ZIP from GitHub and unzip it, for example to `~/Tools/premiere-claude-panel`.
 2. **Enable developer mode.** Install **UXP Developer Tools** from Creative Cloud > All apps. Start Premiere, then UXP Developer Tools, and accept "Enable Developer Mode" (asks for your password).
@@ -137,6 +161,10 @@ Run on Windows first, then macOS:
 - [ ] Stopping the helper shows a clear error and the panel reconnects when it comes back
 - [ ] Suggestion mode reacts to a manual edit and stays quiet while Claude itself edits
 
+## Releases
+
+Every merge to `main` runs the tests and publishes a GitHub release with the installers and the `.ccx`. The version is bumped automatically from the commit messages since the last release: `#major` or `BREAKING CHANGE` bumps the major version, `feat:` or `#minor` the minor version, anything else the patch version. Put `#skip-release` in the merge commit to skip a release, or start one by hand from the Actions tab with a chosen bump. The version in `plugin/manifest.json` and `helper/package.json` in the repository is only the starting point; the release files carry the released version.
+
 ## Development
 
 ```
@@ -150,7 +178,10 @@ plugin/              UXP panel (plain JavaScript, no build step)
   src/main.js        chat UI, settings, suggestion mode
   src/i18n.js        English / Turkish UI strings
 helper/              Node helper for subscription mode (Agent SDK + WebSocket)
+installer/           install.ps1 (Windows) and install.sh (macOS)
+scripts/             release packaging and automatic version numbers
 tests/               panel smoke test (Chromium with a fake Premiere)
+.github/workflows/   CI (tests on Windows, macOS, Linux) and releases
 ```
 
 - Helper tests: `cd helper && npm test`
