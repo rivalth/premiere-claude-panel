@@ -239,8 +239,11 @@
     });
   }
 
-  /** Exports one sequence frame as JPEG into the plugin's temp folder and returns base64. */
-  async function exportFrameBase64(sequence, seconds, width, height) {
+  /**
+   * Exports one sequence frame as JPEG into the plugin's temp folder.
+   * Returns the UXP file entry and its native path; the caller deletes it.
+   */
+  async function exportFrameFile(sequence, seconds, width, height) {
     const uxpStorage = require("uxp").storage;
     const tmp = await uxpStorage.localFileSystem.getTemporaryFolder();
     let dir = tmp.nativePath;
@@ -264,13 +267,41 @@
       if (!entry) await sleep(100);
     }
     if (!entry) throw new Error("The exported frame did not appear on disk.");
-    const data = await entry.read({ format: uxpStorage.formats.binary });
+    return { entry: entry, nativePath: entry.nativePath || dir + entry.name };
+  }
+
+  async function deleteEntry(entry) {
     try {
       await entry.delete();
     } catch (e) {
       /* temp folder is cleaned by UXP anyway */
     }
+  }
+
+  /** Exports one sequence frame as JPEG and returns it as base64. */
+  async function exportFrameBase64(sequence, seconds, width, height) {
+    const uxpStorage = require("uxp").storage;
+    const file = await exportFrameFile(sequence, seconds, width, height);
+    const data = await file.entry.read({ format: uxpStorage.formats.binary });
+    await deleteEntry(file.entry);
     return base64FromBytes(new Uint8Array(data));
+  }
+
+  /** Frame size scaled so the long side is at most maxSide pixels. */
+  async function scaledFrameSize(sequence, maxSide) {
+    let width = maxSide;
+    let height = Math.round((maxSide * 9) / 16);
+    try {
+      const size = await sequence.getFrameSize();
+      if (size && size.width && size.height) {
+        const scale = Math.min(1, maxSide / Math.max(size.width, size.height));
+        width = Math.round(size.width * scale);
+        height = Math.round(size.height * scale);
+      }
+    } catch (e) {
+      /* keep default size */
+    }
+    return { width: width, height: height };
   }
 
   /**
@@ -330,7 +361,13 @@
   // ---------- capabilities ----------
 
   async function getCapabilities() {
-    const caps = { razor: false, frames: !!(ppro.Exporter && typeof ppro.Exporter.exportSequenceFrame === "function") };
+    const caps = {
+      razor: false,
+      frames: !!(ppro.Exporter && typeof ppro.Exporter.exportSequenceFrame === "function"),
+      transcript: !!(ppro.Transcript && typeof ppro.Transcript.exportToJSON === "function"),
+      effects: !!(ppro.VideoFilterFactory && ppro.ComponentParam !== undefined),
+      transitions: !!(ppro.TransitionFactory && typeof ppro.TransitionFactory.createVideoTransition === "function"),
+    };
     try {
       const project = await ppro.Project.getActiveProject();
       const sequence = project ? await project.getActiveSequence() : null;
@@ -477,18 +514,9 @@
       const times = (input.timesSeconds || []).slice(0, 6);
       if (!times.length) throw new Error("No times given.");
       // 768 px on the long side keeps each image around 450 input tokens.
-      let width = 768;
-      let height = 432;
-      try {
-        const size = await sequence.getFrameSize();
-        if (size && size.width && size.height) {
-          const scale = Math.min(1, 768 / Math.max(size.width, size.height));
-          width = Math.round(size.width * scale);
-          height = Math.round(size.height * scale);
-        }
-      } catch (e) {
-        /* keep default size */
-      }
+      const size = await scaledFrameSize(sequence, 768);
+      const width = size.width;
+      const height = size.height;
       const content = [];
       for (const t of times) {
         content.push({ type: "text", text: "Frame at " + round(t) + "s (sequence time):" });
@@ -680,6 +708,13 @@
     return { placed: item.name, mode: isInsert ? "insert" : "overwrite", timeSeconds: input.timeSeconds, videoTrackIndex: v, audioTrackIndex: a };
   }
 
+  /** Lets the other adapter files (analysis.js, effects.js) add tools. */
+  function registerHandlers(more) {
+    Object.keys(more).forEach(function (key) {
+      handlers[key] = more[key];
+    });
+  }
+
   async function executeTool(name, input) {
     const handler = handlers[name];
     if (!handler) throw new Error("Unknown tool: " + name);
@@ -691,5 +726,25 @@
     getCapabilities: getCapabilities,
     getTimelineFingerprint: getTimelineFingerprint,
     describeChange: describeChange,
+    registerHandlers: registerHandlers,
+    // Shared helpers for analysis.js and effects.js.
+    util: {
+      ppro: ppro,
+      MAX_ACTIONS: MAX_ACTIONS,
+      round: round,
+      secs: secs,
+      ticks: ticks,
+      chunk: chunk,
+      sleep: sleep,
+      getProject: getProject,
+      getSequence: getSequence,
+      getTrack: getTrack,
+      trackClips: trackClips,
+      runTransaction: runTransaction,
+      makeSelection: makeSelection,
+      exportFrameFile: exportFrameFile,
+      deleteEntry: deleteEntry,
+      scaledFrameSize: scaledFrameSize,
+    },
   };
 })(globalThis);
