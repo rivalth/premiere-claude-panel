@@ -296,6 +296,7 @@
             return bridge.mediaRequest(op, args);
           };
           globalThis.PCP_MEDIA_INFO = bridge.media || {};
+          if (!$("settings").classList.contains("hidden")) refreshTemplates();
         } else if (status !== "connecting") {
           globalThis.PCP_MEDIA = null;
           globalThis.PCP_MEDIA_INFO = null;
@@ -491,6 +492,98 @@
     const panel = $("settings");
     const show = typeof force === "boolean" ? force : panel.classList.contains("hidden");
     panel.classList.toggle("hidden", !show);
+    if (show) refreshTemplates();
+  }
+
+  // ---------- title templates ----------
+
+  async function currentProjectRef() {
+    try {
+      return await globalThis.PCP_EFFECTS.projectRef();
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function templateNote(text) {
+    $("templateNote").textContent = text || "";
+  }
+
+  async function refreshTemplates() {
+    const select = $("templateSelect");
+    const enabled = typeof globalThis.PCP_MEDIA === "function" && globalThis.PCP_MEDIA_INFO && globalThis.PCP_MEDIA_INFO.templates;
+    select.disabled = !enabled;
+    $("btnAddTemplate").disabled = !enabled;
+    $("btnRemoveTemplate").disabled = !enabled;
+    if (!enabled) {
+      select.innerHTML = "";
+      templateNote(t("templates.needHelper"));
+      return;
+    }
+    const project = await currentProjectRef();
+    try {
+      const res = await globalThis.PCP_MEDIA("template_list", { project: project || {} });
+      select.innerHTML = "";
+      const first = document.createElement("option");
+      first.value = "";
+      first.textContent = res.defaultTemplate ? t("templates.default") : t("templates.none");
+      select.appendChild(first);
+      res.templates.forEach(function (tpl) {
+        const opt = document.createElement("option");
+        opt.value = tpl.id;
+        opt.textContent = tpl.name;
+        select.appendChild(opt);
+      });
+      select.value = res.selected || "";
+      templateNote(project ? t("templates.hint") : t("templates.noProject"));
+    } catch (e) {
+      templateNote(e && e.message ? e.message : String(e));
+    }
+  }
+
+  async function assignTemplate() {
+    const project = await currentProjectRef();
+    if (!project) return templateNote(t("templates.noProject"));
+    try {
+      await globalThis.PCP_MEDIA("template_assign", { project: project, id: $("templateSelect").value || null });
+      templateNote(t("templates.saved"));
+    } catch (e) {
+      templateNote(e && e.message ? e.message : String(e));
+    }
+  }
+
+  async function addTemplate() {
+    const project = await currentProjectRef();
+    if (!project) return templateNote(t("templates.noProject"));
+    let file = null;
+    try {
+      file = await require("uxp").storage.localFileSystem.getFileForOpening({ types: ["mogrt"] });
+    } catch (e) {
+      file = null;
+    }
+    if (!file) return;
+    try {
+      const added = await globalThis.PCP_MEDIA("template_add", { path: file.nativePath, name: $("templateName").value.trim() });
+      await globalThis.PCP_MEDIA("template_assign", { project: project, id: added.id });
+      $("templateName").value = "";
+      await refreshTemplates();
+      templateNote(t("templates.added") + added.textFields.join(", "));
+    } catch (e) {
+      // e.g. a template without an editable text field
+      templateNote("⚠ " + (e && e.message ? e.message : String(e)));
+    }
+  }
+
+  async function removeTemplate() {
+    const id = $("templateSelect").value;
+    if (!id) return;
+    try {
+      await globalThis.PCP_MEDIA("template_remove", { id: id });
+      await refreshTemplates();
+      templateNote(t("templates.removed"));
+    } catch (e) {
+      templateNote(e && e.message ? e.message : String(e));
+    }
   }
 
   function showModeFields() {
@@ -559,6 +652,9 @@
     $("btnSave").addEventListener("click", saveSettings);
     $("mode").addEventListener("change", showModeFields);
     $("btnFindToken").addEventListener("click", autoFillToken);
+    $("templateSelect").addEventListener("change", assignTemplate);
+    $("btnAddTemplate").addEventListener("click", addTemplate);
+    $("btnRemoveTemplate").addEventListener("click", removeTemplate);
     $("suggestToggle").addEventListener("change", function () {
       state.settings.suggest = $("suggestToggle").checked;
       localStorage.setItem(KEY_SETTINGS, JSON.stringify(state.settings));

@@ -626,6 +626,19 @@
    * title as a transparent PNG the size of the frame, and it is placed on a
    * video track like any other still.
    */
+  /** Identifies the open project for the template library: GUID and path. */
+  async function projectRef() {
+    const project = await U.getProject();
+    let guid = "";
+    try {
+      guid = project.guid ? String(project.guid.toString()) : "";
+    } catch (e) {
+      guid = "";
+    }
+    if (guid.indexOf("[object") === 0) guid = "";
+    return { guid: guid, path: String(project.path || ""), name: String(project.name || "") };
+  }
+
   /** Imports a title image and overwrites it onto the track; returns the new clip or null. */
   async function placeImageTitle(project, sequence, path, start, trackIndex) {
     const imported = await P.executeTool("import_media", { paths: [path], binName: "Titles" });
@@ -711,13 +724,23 @@
     let kind = "image";
 
     // Editable text from the user's own .mogrt template, when there is one.
+    // The project's template from Settings, else the default template, else an image.
     const info = root.PCP_MEDIA_INFO || {};
-    if (info.mogrtTitles) {
+    let templateName = "";
+    if (info.templates) {
       try {
-        const made = await root.PCP_MEDIA("mogrt_title", { text: input.text, subtitle: input.subtitle || "", dir: projectTitlesDir(project) });
-        file = made.path;
-        placed = await placeTemplateTitle(project, sequence, made.path, start, trackIndex);
-        kind = "text";
+        const made = await root.PCP_MEDIA("mogrt_title", {
+          project: await projectRef(),
+          text: input.text,
+          subtitle: input.subtitle || "",
+          dir: projectTitlesDir(project),
+        });
+        if (made.path) {
+          file = made.path;
+          templateName = made.template || "";
+          placed = await placeTemplateTitle(project, sequence, made.path, start, trackIndex);
+          kind = "text";
+        }
       } catch (e) {
         notes.push("Template title failed, used an image instead: " + (e && e.message ? e.message : e));
         placed = null;
@@ -779,6 +802,7 @@
     return {
       title: input.text,
       kind: kind === "text" ? "editable text (template)" : "image",
+      template: templateName || undefined,
       file: file,
       videoTrack: "V" + (trackIndex + 1),
       startSeconds: start,
@@ -799,5 +823,5 @@
     nest_clips: nestClips,
   });
 
-  root.PCP_EFFECTS = { parseValue: parseValue, plain: plain, dbToLevel: dbToLevel, levelToDb: levelToDb };
+  root.PCP_EFFECTS = { projectRef: projectRef, parseValue: parseValue, plain: plain, dbToLevel: dbToLevel, levelToDb: levelToDb };
 })(globalThis);

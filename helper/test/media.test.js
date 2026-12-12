@@ -128,7 +128,7 @@ test("media tools need the helper; at most 20 strict tools go to the API", () =>
 test("title templates get the new text in a copy of definition.json", async () => {
   const { zipSync, unzipSync, strToU8, strFromU8 } = await import("fflate");
   const { writeFileSync } = await import("node:fs");
-  const { makeTitleMogrt, templatePath } = await import("../src/mogrt.js");
+  const { makeTitleMogrt } = await import("../src/mogrt.js");
   // After Effects style template: two text controls.
   const ae = {
     clientControls: [
@@ -164,8 +164,51 @@ test("title templates get the new text in a copy of definition.json", async () =
   assert.equal(def2.sourceInfoLocalized.tr_TR.capsuleparams.capParams[0].capPropDefault, "Bölüm 1");
   assert.equal(def2.sourceInfoLocalized.en_US.capsuleparams.capParams[1].capPropDefault, 1, "non-text params untouched");
 
-  // Off by default: no template, no editable titles.
-  assert.equal(templatePath({}, join(work, "nothing-here")), null);
-  assert.equal(new Media({ configDir: join(work, "nothing-here") }).info().mogrtTitles, false);
   assert.throws(() => makeTitleMogrt(prPath, { text: " " }, work), /no text/);
+});
+
+test("template library: add, pick per project, default, remove", async () => {
+  const { zipSync, strToU8 } = await import("fflate");
+  const { writeFileSync } = await import("node:fs");
+  const { TemplateLibrary } = await import("../src/mogrt.js");
+  const good = join(work, "lower third.mogrt");
+  writeFileSync(good, zipSync({ "definition.json": strToU8(JSON.stringify({ clientControls: [{ id: "t", uiName: { strDB: [{ str: "Name" }] }, value: { strDB: [{ str: "x" }] } }] })) }));
+  const noText = join(work, "logo.mogrt");
+  writeFileSync(noText, zipSync({ "definition.json": strToU8(JSON.stringify({ clientControls: [{ id: "s", value: 3 }] })) }));
+  const notZip = join(work, "fake.mogrt");
+  writeFileSync(notZip, "hello");
+
+  const home = join(work, "lib-home");
+  const lib = new TemplateLibrary(home);
+  const projA = { guid: "A", path: "C:/Work/A.prproj" };
+  const projB = { guid: "B", path: "/Users/m/B.prproj" };
+  assert.deepEqual(lib.list(projA), { templates: [], selected: null, defaultTemplate: false });
+  assert.deepEqual(lib.makeTitle(projA, { text: "x" }, work), { path: null }, "no template: image titles");
+
+  const added = lib.add({ path: good, name: "" });
+  assert.equal(added.name, "lower third");
+  assert.deepEqual(added.textFields, ["Name"]);
+  assert.throws(() => lib.add({ path: noText }), /No text field/);
+  assert.throws(() => lib.add({ path: notZip }), /not a Motion Graphics template/);
+  assert.throws(() => lib.add({ path: join(work, "a.png") }), /not found/);
+
+  lib.assign(projA, added.id);
+  assert.equal(lib.list(projA).selected, added.id);
+  assert.equal(lib.list(projB).selected, null, "the pick is per project");
+  assert.equal(lib.list({ path: "c:/work/a.prproj" }).selected, added.id, "found by path when the GUID is unknown");
+  const made = lib.makeTitle(projA, { text: "Hi" }, join(work, "out"));
+  assert.ok(made.path.endsWith(".mogrt"));
+  assert.equal(made.template, "lower third");
+
+  // A default template covers projects without a pick.
+  const withDefault = new TemplateLibrary(home, good);
+  assert.equal(withDefault.list(projB).defaultTemplate, true);
+  assert.equal(withDefault.makeTitle(projB, { text: "Hi" }, join(work, "out")).template, "default");
+
+  lib.assign(projA, null);
+  assert.equal(lib.list(projA).selected, null);
+  lib.assign(projA, added.id);
+  lib.remove(added.id);
+  assert.deepEqual(lib.list(projA), { templates: [], selected: null, defaultTemplate: false });
+  assert.equal(new Media({ configDir: home }).info().templates, true);
 });

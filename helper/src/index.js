@@ -11,6 +11,7 @@
 // this project must use API key mode. See the README.
 
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { timingSafeEqual, randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
@@ -48,7 +49,9 @@ if (args.has("--print-token")) {
   process.exit(0);
 }
 
-const media = new Media({ ...config, titlesDir: WORK_DIR, configDir: CONFIG_DIR });
+// A default title template ships in helper/templates/ once one has been made in Premiere.
+const DEFAULT_TEMPLATE = fileURLToPath(new URL("../templates/default-title.mogrt", import.meta.url));
+const media = new Media({ ...config, titlesDir: WORK_DIR, configDir: CONFIG_DIR, defaultTemplate: DEFAULT_TEMPLATE });
 if (args.has("--check")) {
   console.log(JSON.stringify({ ffmpeg: media.ffmpeg, whisper: media.whisper, whisperModel: media.whisperModel }, null, 2));
   process.exit(0);

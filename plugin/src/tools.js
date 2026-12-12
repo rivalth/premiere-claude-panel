@@ -327,7 +327,7 @@
       name: "add_title",
       requires: "titles",
       description:
-        "Adds a title (text on screen) to the sequence on a video track. If the user has added a title template (.mogrt), the title is editable text from that template (style, position, size and colors then come from the template). Otherwise the helper draws it as a transparent image the size of the frame; styles: plain (shadowed text), lower_third (name + subtitle bar), boxed, subtitle, center_card (full-frame card). The result says which kind was used. To change an image title, remove its clip and add it again.",
+        "Adds a title (text on screen) to the sequence on a video track. If the project has a title template (picked in Settings) or a default template exists, the title is editable text from that template (style, position, size and colors then come from the template). Otherwise the helper draws it as a transparent image the size of the frame; styles: plain (shadowed text), lower_third (name + subtitle bar), boxed, subtitle, center_card (full-frame card). The result says which kind was used. To change an image title, remove its clip and add it again.",
       input_schema: obj({
         text: { type: "string", description: "Main text. Use \\n for a line break." },
         subtitle: { type: "string", description: "Second, smaller line (e.g. job title in a lower third), or empty." },

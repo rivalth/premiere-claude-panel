@@ -77,6 +77,7 @@ function fakeModules() {
   };
   const project = {
     name: "Demo",
+    guid: { toString: () => "guid-demo" },
     get path() {
       return window.__projectPath || "C:/demo.prproj";
     },
@@ -321,11 +322,19 @@ try {
   // With the user's own template, titles become editable text from a .mogrt copy.
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { zipSync, strToU8 } = createRequire(join(root, "helper/package.json"))("fflate");
-  mkdirSync(join(home, ".premiere-claude-panel/templates"), { recursive: true });
-  const def = { clientControls: [{ id: "t", value: { strDB: [{ str: "Title" }] } }] };
-  writeFileSync(join(home, ".premiere-claude-panel/templates/title.mogrt"), zipSync({ "definition.json": strToU8(JSON.stringify(def)) }));
-  await page3.reload();
-  await page3.waitForFunction(() => window.PCP_MEDIA_INFO && window.PCP_MEDIA_INFO.mogrtTitles, null, { timeout: 5000 });
+  const tplPath = join(home, "My lower third.mogrt");
+  const def = { clientControls: [{ id: "t", uiName: { strDB: [{ str: "Title" }] }, value: { strDB: [{ str: "Title" }] } }] };
+  writeFileSync(tplPath, zipSync({ "definition.json": strToU8(JSON.stringify(def)) }));
+  await page3.evaluate((tplPath) => {
+    // The file picker returns this file; the rest is the real Settings flow.
+    window.require("uxp").storage.localFileSystem = { getFileForOpening: async () => ({ nativePath: tplPath }) };
+  }, tplPath);
+  await page3.click("#btnSettings");
+  await page3.fill("#templateName", "Alt yazı");
+  await page3.click("#btnAddTemplate");
+  await page3.waitForFunction(() => document.getElementById("templateNote").textContent.includes("Title"), null, { timeout: 5000 });
+  assert.match(await page3.textContent("#templateNote"), /bu proje için seçildi/);
+  assert.equal(await page3.$eval("#templateSelect", (el) => el.options[el.selectedIndex].textContent), "Alt yazı");
   const editable = await page3.evaluate(() =>
     window.PCP_PREMIERE.executeTool("add_title", {
       text: "Merhaba", subtitle: "", style: "plain", position: "center", startSeconds: 2, durationSeconds: 3,
@@ -333,6 +342,7 @@ try {
     })
   );
   assert.equal(editable.kind, "editable text (template)", JSON.stringify(editable));
+  assert.equal(editable.template, "Alt yazı");
   assert.match(editable.file, /\.mogrt$/);
   const t3 = await page3.evaluate(() => window.__test);
   assert.deepEqual(t3.inserted[0].at, 20, "inserted at the sequence end first");
